@@ -121,6 +121,7 @@ func (d *dashboard) View(s *Session) string {
 		b.WriteString(validationSummary(s) + "\n\n")
 	}
 	b.WriteString(d.menu.View(th, s.ContentWidth()))
+	b.WriteString("\n\n" + th.Muted.Render("★ free & open source · star it: github.com/kldzj/pzmod"))
 	return pad(b.String())
 }
 

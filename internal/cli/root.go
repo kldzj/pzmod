@@ -17,8 +17,13 @@ func NewRootCommand(st *store.Store, ver string) *cobra.Command {
 	}
 
 	root := &cobra.Command{
-		Use:     "pzmod",
-		Short:   "pzmod manages Project Zomboid server mods",
+		Use:   "pzmod",
+		Short: "pzmod manages Project Zomboid server mods",
+		Long: "pzmod is a keyboard-driven terminal app and scriptable CLI for managing the\n" +
+			"mods on a Project Zomboid dedicated server: browse the Steam Workshop, resolve\n" +
+			"dependencies, set the load order, validate before boot, and keep timestamped\n" +
+			"backups.\n\n" +
+			"Star or report issues at https://github.com/kldzj/pzmod",
 		Version: displayVer,
 		Args:    cobra.NoArgs,
 		Example: "  pzmod                       # launch the interactive terminal app\n" +
