@@ -47,7 +47,7 @@ func (s *Services) Resolve(ctx context.Context, seeds []string, installed domain
 	}
 
 	for len(frontier) > 0 {
-		fetched, miss, err := s.Steam.GetDetails(ctx, frontier)
+		fetched, miss, err := s.fetch(ctx, frontier, s.Build)
 		if err != nil {
 			return ResolvePlan{}, err
 		}
@@ -80,7 +80,8 @@ func (s *Services) Resolve(ctx context.Context, seeds []string, installed domain
 				addItem.add(item.PublishedFileID)
 			}
 			parsed := item.Parse()
-			switch len(parsed.Mods) {
+			mods := parsed.DefaultMods() // optional extras found only on disk stay off
+			switch len(mods) {
 			case 0:
 				plan.NoModID = append(plan.NoModID, item.PublishedFileID)
 			case 1:
@@ -88,10 +89,10 @@ func (s *Services) Resolve(ctx context.Context, seeds []string, installed domain
 			default:
 				plan.MultiMod = append(plan.MultiMod, domain.MultiModItem{
 					ItemID: item.PublishedFileID,
-					ModIDs: parsed.Mods,
+					ModIDs: mods,
 				})
 			}
-			for _, mod := range parsed.Mods {
+			for _, mod := range mods {
 				if !installedMods[mod] {
 					addMod.add(mod)
 				}

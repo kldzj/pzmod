@@ -37,24 +37,33 @@ func TestFindingItemID(t *testing.T) {
 }
 
 // TestValidateManualLabel drives the validate screen with a non-actionable finding
-// (CodeNoModID - item with no Mod ID in description) and asserts in one pass that:
+// (CodeModIDClash) and asserts in one pass that:
 //   - the row renders "manual" on the right (instead of an empty column or "↵ fix")
+//   - a no-Mod-ID row offers "↵ set folder" instead
 //   - the footer shows "o: open page"
 //
 // Both strings are in the same static render frame, so we use a single WaitFor
 // with a combined condition to avoid the "two waits on the same static frame" hang.
 func TestValidateManualLabel(t *testing.T) {
-	// Item 300 has no Mod ID in its description → CodeNoModID (non-actionable).
+	// Items 300 and 301 both declare Shared (mod-id-clash, which has no
+	// automatic fix); 302 declares no Mod ID, whose fix is setting the
+	// Workshop content folder.
 	fake := steamtest.New(
 		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "300",
+			Title: "First", Description: "Mod ID: Shared\n"},
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "301",
+			Title: "Second", Description: "Mod ID: Shared\n"},
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "302",
 			Title: "No ID Mod", Description: "This mod has no mod ID line\n"},
 	)
-	tm, _ := openedModelAt(t, fake, "Mods=\nWorkshopItems=300\n", NewValidate())
+	tm, _ := openedModelAt(t, fake, "Mods=Shared\nWorkshopItems=300;301;302\n", NewValidate())
 
-	// Wait for one render frame that contains BOTH the "manual" row label and the
-	// "o: open page" footer hint (they appear together once the validate result arrives).
+	// Wait for one render frame that contains the "manual" row label, the
+	// no-Mod-ID row's "set folder" action and the "o: open page" footer hint
+	// (they appear together once the validate result arrives).
 	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
 		return bytes.Contains(b, []byte("manual")) &&
+			bytes.Contains(b, []byte("↵ set folder")) &&
 			bytes.Contains(b, []byte("o: open page"))
 	}, teatest.WithDuration(3*time.Second), teatest.WithCheckInterval(20*time.Millisecond))
 

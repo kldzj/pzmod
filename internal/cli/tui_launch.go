@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 
 	"github.com/kldzj/pzmod/pkg/service"
 	"github.com/kldzj/pzmod/pkg/store"
@@ -21,6 +22,9 @@ func launchTUI(st *store.Store, cmd *cobra.Command) error {
 	// Steam work uses a plain background context and is bounded by quitting.
 	tuiCtx := context.Background()
 
+	if wp, _ := cmd.Flags().GetString("workshop-path"); wp != "" && file == "" && profile == "" {
+		return errors.New("--workshop-path needs --file or --profile; to keep it on a profile, use `pzmod profile edit --workshop-path`")
+	}
 	if file != "" || profile != "" {
 		t, err := resolveTarget(cmd, st)
 		if err != nil {

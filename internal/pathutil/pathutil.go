@@ -15,7 +15,9 @@ func Expand(p string) string {
 	if p == "" {
 		return p
 	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	// Accept "~" followed by either separator: Abbreviate writes "~\..." on
+	// Windows, and what it shows must expand back.
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "~"+string(os.PathSeparator)) {
 		if home, err := os.UserHomeDir(); err == nil {
 			if p == "~" {
 				p = home

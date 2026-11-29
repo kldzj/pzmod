@@ -133,7 +133,7 @@ func (d *detail) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 
 func (d *detail) resize(s *Session) {
 	w := max(20, s.Width-2)
-	h := max(3, s.BodyHeight()-d.chromeHeight())
+	h := max(3, s.BodyHeight()-d.chromeHeight(s))
 	d.vp = viewport.New(w, h)
 	d.ready = true
 	if d.item != nil {
@@ -147,21 +147,53 @@ func (d *detail) resize(s *Session) {
 // scrollable viewport (header rows + blank line + footer hint), so the viewport
 // is sized to leave the footer hint visible regardless of how tall the header
 // grows for installed items (mods + maps rows).
-func (d *detail) chromeHeight() int {
+func (d *detail) chromeHeight(s *Session) int {
 	// title + meta + hyperlink + blank line + hint.
-	n := 5
-	if d.parsed != nil {
-		if len(d.parsed.Mods) > 0 {
-			n++
-		}
-		if len(d.parsed.Maps) > 0 {
-			n++
-		}
+	n := 5 + len(d.idLines(s))
+	if d.parsed != nil && len(d.parsed.Maps) > 0 {
+		n++
 	}
 	if d.item != nil && len(tagLabels(d.item.Tags)) > 0 {
 		n++
 	}
 	return n
+}
+
+// idLines renders the item's mod IDs, wrapped to the width (an item can list
+// many long IDs): those added by default, optional extras, and the other
+// build's IDs. chromeHeight counts them, so the footer never drops off.
+func (d *detail) idLines(s *Session) []string {
+	if d.parsed == nil {
+		return nil
+	}
+	th := s.Theme
+	var out []string
+	add := func(label string, ids []string, note string) {
+		text := label + strings.Join(ids, ", ")
+		if note != "" {
+			text += " (" + note + ")"
+		}
+		for i, line := range wrapWords(text, max(20, s.ContentWidth()-2)) {
+			if i == 0 {
+				line = th.Muted.Render(label) + strings.TrimPrefix(line, label)
+			}
+			out = append(out, line)
+		}
+	}
+	if ids := d.parsed.DefaultMods(); len(ids) > 0 {
+		note := ""
+		if d.parsed.FromModInfo {
+			note = "from mod.info"
+		}
+		add("mods: ", ids, note)
+	}
+	if len(d.parsed.Optional) > 0 {
+		add("optional: ", d.parsed.Optional, "not on the Workshop page, off by default")
+	}
+	if len(d.parsed.Alternates) > 0 {
+		add("other build: ", d.parsed.Alternates, "no build set")
+	}
+	return out
 }
 
 func (d *detail) add(s *Session) tea.Cmd {
@@ -187,12 +219,11 @@ func (d *detail) removeCmd(s *Session) tea.Cmd {
 		if err != nil && len(items) == 0 {
 			return ErrMsg{Err: err} // can't safely compute the plan; abort the remove
 		}
-		decl := map[string]domain.ModDecl{}
+		byID := make(map[string]steam.WorkshopItem, len(items))
 		for _, it := range items {
-			p := it.Parse()
-			decl[it.PublishedFileID] = domain.ModDecl{Mods: p.Mods, Maps: p.Maps}
+			byID[it.PublishedFileID] = it
 		}
-		plan := domain.PlanRemoval(id, decl, s.Cfg.ServerMods())
+		plan := domain.PlanRemoval(id, removalDecl(byID, id), s.Cfg.ServerMods())
 		return detailRemovePlanMsg{plan: plan, title: title}
 	})
 }
@@ -227,8 +258,8 @@ func (d *detail) View(s *Session) string {
 	}
 	b.WriteString(th.Muted.Render(metaLine(meta...)) + "\n")
 
-	if len(d.parsed.Mods) > 0 {
-		b.WriteString(th.Muted.Render("mods: ") + strings.Join(d.parsed.Mods, ", ") + "\n")
+	for _, line := range d.idLines(s) {
+		b.WriteString(line + "\n")
 	}
 	if len(d.parsed.Maps) > 0 {
 		b.WriteString(th.Muted.Render("maps: ") + strings.Join(d.parsed.Maps, ", ") + "\n")

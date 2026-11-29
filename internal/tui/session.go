@@ -52,12 +52,24 @@ func (s *Session) OpenProfile(p store.Profile) error {
 		return err
 	}
 	key, _ := s.Store.APIKey(p.ID)
-	s.Svc = service.New(s.newSteam(key), s.Store)
 	pp := p
 	s.Profile = &pp
+	s.Svc = s.NewServices(key)
 	s.Cfg = cfg
 	s.Validated = false
 	return nil
+}
+
+// NewServices builds the service layer for key, pointed at the open profile's
+// Workshop content folder and build (if a profile is open), so mod IDs come
+// from mod.info files where the profile says they are.
+func (s *Session) NewServices(key string) *service.Services {
+	svc := service.New(s.newSteam(key), s.Store)
+	if s.Profile != nil {
+		svc.ContentPath = s.Profile.WorkshopContentPath
+		svc.Build = build.Parse(s.Profile.Build)
+	}
+	return svc
 }
 
 func (s *Session) newSteam(key string) steam.API {
@@ -133,6 +145,9 @@ type ErrMsg struct{ Err error }
 type ConfirmMsg struct {
 	Prompt    string
 	OnConfirm tea.Cmd
+	// OnlyY makes y the only key that confirms: enter is ignored, so a
+	// repeated or held enter can't confirm a destructive change.
+	OnlyY bool
 }
 
 // Push returns a command that pushes screen.
@@ -160,6 +175,11 @@ func Fail(err error) tea.Cmd {
 // Confirm returns a command that opens a confirmation modal.
 func Confirm(prompt string, onConfirm tea.Cmd) tea.Cmd {
 	return func() tea.Msg { return ConfirmMsg{Prompt: prompt, OnConfirm: onConfirm} }
+}
+
+// ConfirmY is Confirm for changes that are easy to regret: only y confirms.
+func ConfirmY(prompt string, onConfirm tea.Cmd) tea.Cmd {
+	return func() tea.Msg { return ConfirmMsg{Prompt: prompt, OnConfirm: onConfirm, OnlyY: true} }
 }
 
 // Do runs fn with the session context off the UI thread and delivers its msg.

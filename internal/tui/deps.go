@@ -167,7 +167,7 @@ func (d *deps) buildRows() {
 		d.rows = append(d.rows, depRow{
 			id:       id,
 			title:    itemTitleOr(item, id),
-			mods:     parsed.Mods,
+			mods:     parsed.DefaultMods(),
 			size:     uint64(item.FileSize),
 			selected: true,
 			seed:     seedSet[id],
@@ -187,7 +187,7 @@ func (d *deps) apply(s *Session) tea.Cmd {
 		sm = sm.AddItem(r.id)
 		parsed := item.Parse()
 		explicit := s.ExplicitTokens()
-		for _, m := range parsed.Mods {
+		for _, m := range parsed.DefaultMods() {
 			sm = sm.AddMod(domain.ModToken(m, explicit))
 		}
 		for _, mp := range parsed.Maps {

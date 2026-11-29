@@ -26,9 +26,23 @@ type addSheet struct {
 // NewAddSheet builds the sheet from a content item's declared mods/maps.
 func NewAddSheet(item steam.WorkshopItem) Screen {
 	parsed := item.Parse()
+	optional, alternate := map[string]bool{}, map[string]bool{}
+	for _, m := range parsed.Optional {
+		optional[m] = true
+	}
+	for _, m := range parsed.Alternates {
+		alternate[m] = true
+	}
 	var rows []addRow
 	for _, m := range parsed.Mods {
-		rows = append(rows, addRow{label: m, value: m, isMap: false, on: true})
+		label := m
+		switch {
+		case alternate[m]:
+			label += " (other game build's ID)"
+		case optional[m]:
+			label += " (optional, not on the Workshop page)"
+		}
+		rows = append(rows, addRow{label: label, value: m, isMap: false, on: !optional[m] && !alternate[m]})
 	}
 	for _, mp := range parsed.Maps {
 		rows = append(rows, addRow{label: mp, value: mp, isMap: true, on: true})

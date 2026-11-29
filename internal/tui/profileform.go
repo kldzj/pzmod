@@ -51,7 +51,7 @@ func (pf *profileform) Init(s *Session) tea.Cmd {
 					huh.NewOption("Unspecified", ""),
 				).Value(&pf.build),
 			huh.NewInput().Title("Workshop content path (optional)").
-				Value(&pf.workshop).Validate(dirOrEmpty),
+				Value(&pf.workshop).Validate(folderOrEmpty),
 		),
 	).WithWidth(min(72, max(24, s.Width-4))).WithHeight(min(20, max(10, s.BodyHeight()))).WithShowHelp(true)
 
@@ -107,6 +107,9 @@ func (pf *profileform) create(s *Session) tea.Cmd {
 	}
 	// The launcher reloads on the resumedMsg that Pop() delivers, so no explicit
 	// profilesChangedMsg is needed (and batching one here would race the Pop).
+	if workshop != "" && !pathutil.DirExists(workshop) {
+		return tea.Batch(Toast("profile added; its Workshop content folder isn't there yet, so mod IDs come from Workshop pages until it is"), Pop())
+	}
 	return tea.Batch(Toast("profile added"), Pop())
 }
 
@@ -133,12 +136,14 @@ func fileExists(v string) error {
 	return nil
 }
 
-func dirOrEmpty(v string) error {
+// folderOrEmpty accepts a folder that doesn't exist yet: a new server creates
+// its Workshop content folder on its first mod download.
+func folderOrEmpty(v string) error {
 	if strings.TrimSpace(v) == "" {
 		return nil
 	}
-	if !pathutil.DirExists(pathutil.Expand(v)) {
-		return errors.New("directory does not exist")
+	if p := pathutil.Expand(v); pathutil.FileExists(p) {
+		return errors.New("that's a file, not a folder")
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/kldzj/pzmod/internal/pathutil"
 	"github.com/kldzj/pzmod/pkg/domain"
 	"github.com/kldzj/pzmod/pkg/store"
 	"github.com/spf13/cobra"
@@ -42,10 +43,11 @@ func newValidateCmd(st *store.Store) *cobra.Command {
 				out := validateJSON{Findings: make([]findingJSON, 0, len(findings)), OK: !report.HasErrors()}
 				for _, f := range findings {
 					out.Findings = append(out.Findings, findingJSON{
-						Severity: f.Severity.String(),
-						Code:     f.Code,
-						Subject:  f.Subject,
-						Message:  f.Message,
+						Severity:    f.Severity.String(),
+						Code:        f.Code,
+						Subject:     f.Subject,
+						Message:     f.Message,
+						Replacement: f.Replacement,
 					})
 				}
 				out.Summary.Errors = report.Count(domain.SeverityError)
@@ -77,6 +79,23 @@ func newValidateCmd(st *store.Store) *cobra.Command {
 					break
 				}
 			}
+			folderHinted := false
+			for _, f := range findings {
+				if f.Code == domain.CodeContentFolder {
+					cmd.Println("hint: pzmod reads mod.info from " + pathutil.Abbreviate(f.Subject) + " once it's there; to use another folder: `" + workshopHint(cmd, t, "<folder>") + "`")
+					folderHinted = true
+					break
+				}
+			}
+			if !folderHinted && !pathutil.DirExists(t.profile.WorkshopContentPath) { // unset (a missing saved folder got the hint above)
+				for _, f := range findings {
+					if f.Code == domain.CodeNoModID {
+						cmd.Println("hint: point pzmod at the server's Workshop content folder to read mod IDs from mod.info: `" +
+							workshopHint(cmd, t, "<folder>") + "`")
+						break
+					}
+				}
+			}
 
 			if report.HasErrors() {
 				return fmt.Errorf("validation failed with %d error(s)", report.Count(domain.SeverityError))
@@ -85,7 +104,21 @@ func newValidateCmd(st *store.Store) *cobra.Command {
 		},
 	}
 	addTargetFlags(cmd)
+	addWorkshopFlag(cmd)
 	return cmd
+}
+
+// workshopHint is the command that sets the Workshop content folder for the
+// target: a profile edit for a stored profile, the --workshop-path flag for an
+// ad-hoc --file (it has no profile to store it in).
+func workshopHint(cmd *cobra.Command, t target, folder string) string {
+	if folder != "<folder>" {
+		folder = shellArg(folder)
+	}
+	if t.adHoc {
+		return cmd.CommandPath() + " --file " + shellArg(t.iniPath()) + " --workshop-path " + folder
+	}
+	return "pzmod profile edit " + shellArg(t.profileID()) + " --workshop-path " + folder
 }
 
 // unpinHint is the `mods unpin` command line for the same target validate ran

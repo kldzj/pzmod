@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 
 	"github.com/kldzj/pzmod/pkg/build"
@@ -38,8 +39,59 @@ func addTargetFlags(cmd *cobra.Command) {
 	cmd.MarkFlagFilename("file", "ini")
 }
 
-// resolveTarget picks the target from flags, falling back to the default profile.
+// addWorkshopFlag adds --workshop-path to a command that reads items' mod IDs:
+// it points pzmod at the server's Workshop content folder for this run (needed
+// with --file, and overriding a profile's own setting).
+func addWorkshopFlag(cmd *cobra.Command) {
+	cmd.Flags().String("workshop-path", "", "server's Workshop content folder (.../steamapps/workshop/content/108600), to read mod IDs from mod.info")
+	cmd.MarkFlagDirname("workshop-path")
+}
+
+// resolveTarget picks the target from flags, falling back to the default
+// profile, and applies --workshop-path when given.
 func resolveTarget(cmd *cobra.Command, st *store.Store) (target, error) {
+	t, err := resolveTargetProfile(cmd, st)
+	if err != nil {
+		return t, err
+	}
+	if f := cmd.Flags().Lookup("workshop-path"); f != nil && f.Value.String() != "" {
+		wp, err := workshopPathFlag(f.Value.String())
+		if err != nil {
+			return t, err
+		}
+		t.profile.WorkshopContentPath = wp
+	}
+	return t, nil
+}
+
+// workshopPathFlag expands a --workshop-path value and checks that the folder
+// exists, so a typo is an error rather than every item reading as "not
+// downloaded".
+func workshopPathFlag(v string) (string, error) {
+	wp := pathutil.Expand(v)
+	if wp != "" && !pathutil.DirExists(wp) {
+		return "", fmt.Errorf("no Workshop content folder at %s", wp)
+	}
+	return wp, nil
+}
+
+// storedWorkshopPath expands a --workshop-path value a profile will keep. A
+// fresh server creates its content folder on its first mod download, so a
+// folder that isn't there yet is kept, with a note on stderr (validate and
+// doctor keep reporting it until it exists, so a typo still shows).
+func storedWorkshopPath(cmd *cobra.Command, v string) (string, error) {
+	wp := pathutil.Expand(v)
+	if pathutil.FileExists(wp) {
+		return "", fmt.Errorf("--workshop-path is a file, not a folder: %s", pathutil.Abbreviate(wp))
+	}
+	if wp != "" && !pathutil.DirExists(wp) {
+		cmd.PrintErrf("%s %s doesn't exist yet; pzmod reads mod.info from it once the server has downloaded mods there\n",
+			styleWarn.Render("note:"), pathutil.Abbreviate(wp))
+	}
+	return wp, nil
+}
+
+func resolveTargetProfile(cmd *cobra.Command, st *store.Store) (target, error) {
 	file, _ := cmd.Flags().GetString("file")
 	profileName, _ := cmd.Flags().GetString("profile")
 
@@ -74,7 +126,9 @@ func (t target) config() (*serverconfig.Config, error) {
 // constructed with the resolved key (which may be empty for offline commands).
 func (t target) services(st *store.Store) *service.Services {
 	key, _ := st.APIKey(t.profileID())
-	return service.New(steamFactory(key), st)
+	svc := service.New(steamFactory(key), st)
+	svc.ContentPath, svc.Build = t.profile.WorkshopContentPath, t.build()
+	return svc
 }
 
 // servicesWithSteam is like services but errors when no API key is configured,

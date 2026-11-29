@@ -290,3 +290,26 @@ func TestPinnedMods(t *testing.T) {
 		t.Errorf("PinnedMods(none) = %v; want empty", got)
 	}
 }
+
+func TestRewriteMod(t *testing.T) {
+	sm := ServerMods{Mods: []string{"A", `\ToadTraits`, "B"}}
+	if got := sm.RewriteMod(`\ToadTraits`, `\1299328280/ToadTraits`); !reflect.DeepEqual(got.Mods, []string{"A", `\1299328280/ToadTraits`, "B"}) {
+		t.Errorf("RewriteMod = %v; want the entry rewritten in place", got.Mods)
+	}
+	if got := sm.RewriteMod("Nope", `\X`); !reflect.DeepEqual(got.Mods, sm.Mods) {
+		t.Errorf("RewriteMod(absent) = %v; want unchanged", got.Mods)
+	}
+}
+
+func TestEnabledBesides(t *testing.T) {
+	sm := ServerMods{Mods: []string{`\Wallpapers`, `\WallpapersB42`, `100\Pinned`}}
+	if !sm.EnabledBesides("WallpapersB42", `\Wallpapers`) {
+		t.Error("WallpapersB42 is enabled by another entry")
+	}
+	if sm.EnabledBesides("WallpapersB42", `\WallpapersB42`) {
+		t.Error("the excepted entry itself doesn't count")
+	}
+	if sm.EnabledBesides("Pinned", "") {
+		t.Error("a pinned entry never loads, so it doesn't count")
+	}
+}
