@@ -43,7 +43,7 @@ func quickAdd(s *Session, id string, replaceTop bool) tea.Cmd {
 		before := s.Cfg.ServerMods()
 		sm := before.AddItem(it.PublishedFileID)
 		explicit := s.ExplicitTokens()
-		for _, m := range parsed.Mods {
+		for _, m := range parsed.DefaultMods() {
 			sm = sm.AddMod(domain.ModToken(m, explicit))
 		}
 		s.Cfg.ApplyServerMods(sm)

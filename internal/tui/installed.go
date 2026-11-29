@@ -24,7 +24,8 @@ type installedRow struct {
 // installed is the item-centric view of what the profile has added.
 type installed struct {
 	rows    []installedRow
-	decl    map[string]domain.ModDecl
+	items   map[string]steam.WorkshopItem // fetched installed items, by Workshop ID
+	search  map[string][]string           // per item: its mod IDs (every known form) and maps, for the filter
 	cursor  int
 	loading bool
 	load    loader
@@ -135,7 +136,8 @@ func (in *installed) build(s *Session, items []steam.WorkshopItem) {
 	for _, it := range items {
 		byID[it.PublishedFileID] = it
 	}
-	in.decl = map[string]domain.ModDecl{}
+	in.items = map[string]steam.WorkshopItem{}
+	in.search = map[string][]string{}
 	in.rows = nil
 	for _, id := range s.Cfg.WorkshopItems() {
 		it, ok := byID[id]
@@ -144,10 +146,11 @@ func (in *installed) build(s *Session, items []steam.WorkshopItem) {
 			continue
 		}
 		p := it.Parse()
-		in.decl[id] = domain.ModDecl{Mods: p.Mods, Maps: p.Maps}
+		in.items[id] = it
+		in.search[id] = append(it.KnownModIDs(), p.Maps...)
 		in.rows = append(in.rows, installedRow{
 			id: id, title: itemTitle(&it), size: uint64(it.FileSize),
-			mods: len(p.Mods), maps: len(p.Maps), ok: true,
+			mods: len(p.DefaultMods()), maps: len(p.Maps), ok: true, // extras and alternates aren't counted
 		})
 	}
 	in.clampCursor()
@@ -162,10 +165,7 @@ func (in *installed) shown() []installedRow {
 	var out []installedRow
 	for _, r := range in.rows {
 		fields := []string{r.title, r.id}
-		if d, ok := in.decl[r.id]; ok {
-			fields = append(fields, d.Mods...)
-			fields = append(fields, d.Maps...)
-		}
+		fields = append(fields, in.search[r.id]...)
 		if filterMatch(in.filter.query, fields...) {
 			out = append(out, r)
 		}
@@ -191,7 +191,7 @@ func (in *installed) current() (installedRow, bool) {
 }
 
 func (in *installed) confirmRemove(s *Session, r installedRow) tea.Cmd {
-	plan := domain.PlanRemoval(r.id, in.decl, s.Cfg.ServerMods())
+	plan := domain.PlanRemoval(r.id, removalDecl(in.items, r.id), s.Cfg.ServerMods())
 	desc := "item " + r.id
 	if len(plan.Mods) > 0 {
 		desc += " + mod " + strings.Join(plan.Mods, ", ")
@@ -250,4 +250,24 @@ func modsMapsLabel(mods, maps int) string {
 		parts = append(parts, fmt.Sprintf("%d maps", maps))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// removalDecl is what domain.PlanRemoval needs to remove target: every form
+// target may be enabled as (KnownModIDs), and for the other items only what
+// they load on this build, so a mod one of them merely knows of from another
+// build's files is not kept for it.
+func removalDecl(items map[string]steam.WorkshopItem, target string) map[string]domain.ModDecl {
+	decl := make(map[string]domain.ModDecl, len(items))
+	for id, it := range items {
+		p := it.Parse()
+		mods := p.Mods
+		switch {
+		case id == target:
+			mods = it.KnownModIDs()
+		case it.OnlyOtherBuild():
+			mods = nil // it loads nothing here, whatever its page says
+		}
+		decl[id] = domain.ModDecl{Mods: mods, Maps: p.Maps}
+	}
+	return decl
 }

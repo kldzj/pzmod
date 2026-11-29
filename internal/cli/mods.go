@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/dustin/go-humanize"
@@ -103,13 +104,17 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			resolveDeps, _ := cmd.Flags().GetBool("resolve-deps")
 			var projected domain.ServerMods
-			var result any // JSON payload for the chosen path
+			var result any                      // JSON payload for the chosen path
+			var considered []steam.WorkshopItem // items whose mods were added
 			if resolveDeps {
 				plan, err := svc.Resolve(cmd.Context(), args, sm)
 				if err != nil {
 					return err
 				}
 				projected = plan.Apply(sm, t.build().ExplicitTokens())
+				for _, it := range plan.Items {
+					considered = append(considered, it)
+				}
 				if asJSON {
 					rj := newResolveJSON(plan)
 					rj.DryRun = dryRun
@@ -123,18 +128,33 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 					return err
 				}
 				projected = updated
+				considered = added
+				// Name the IDs written: they are what the server loads.
+				var newMods []string
+				for _, tok := range removedFrom(updated.Mods, sm.Mods) {
+					newMods = append(newMods, domain.ModID(tok))
+				}
+				newMods = newModsOnly(newMods, sm) // pinned entries rewritten in place are "repaired"
+				newMaps := removedFrom(updated.Maps, sm.Maps)
 				if asJSON {
 					addedIDs := make([]string, len(added))
 					for i, it := range added {
 						addedIDs[i] = it.PublishedFileID
 					}
-					result = shallowAddJSON{Added: addedIDs, Missing: orEmpty(missing), DryRun: dryRun}
+					result = shallowAddJSON{Added: addedIDs, AddMods: orEmpty(newMods), AddMaps: orEmpty(newMaps),
+						Missing: orEmpty(missing), DryRun: dryRun}
 				} else {
 					verb := "added"
 					if dryRun {
 						verb = "would add"
 					}
 					cmd.Printf("%s %d item(s)\n", verb, len(added))
+					if len(newMods) > 0 {
+						cmd.Println(styleMuted.Render("  mods:"), strings.Join(newMods, ", "))
+					}
+					if len(newMaps) > 0 {
+						cmd.Println(styleMuted.Render("  maps:"), strings.Join(newMaps, ", "))
+					}
 					if len(missing) > 0 {
 						cmd.Println(styleWarn.Render("could not fetch:"), strings.Join(missing, ", "))
 					}
@@ -152,6 +172,24 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 			case shallowAddJSON:
 				r.Repaired = repaired
 				result = r
+			}
+			if !asJSON {
+				// With no build set, an item whose two builds' mod.info files
+				// disagree got one of the IDs; say which, and how to choose.
+				// Only items this add wrote mods for: an item already enabled
+				// (a resolved dependency, say) got nothing to note.
+				fresh := map[string]bool{}
+				for _, tok := range removedFrom(projected.Mods, sm.Mods) {
+					fresh[domain.ModID(tok)] = true
+				}
+				sort.Slice(considered, func(i, j int) bool { return considered[i].PublishedFileID < considered[j].PublishedFileID })
+				for i := range considered {
+					if p := considered[i].Parse(); len(p.Alternates) > 0 && anyIn(p.DefaultMods(), fresh) {
+						cmd.Printf("%s %s has different mod IDs per game build: %s %s, %s left off; to choose, set the build: `%s`\n",
+							styleWarn.Render("note:"), itemTitleOf(&considered[i]), wouldVerb(dryRun, "added", "would add"),
+							strings.Join(p.DefaultMods(), ", "), strings.Join(p.Alternates, ", "), buildHint(t))
+					}
+				}
 			}
 			if n := len(repaired); n > 0 && !asJSON {
 				verb := "fixed"
@@ -188,6 +226,7 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 	cmd.Flags().Bool("no-backup", false, "do not snapshot before saving")
 	cmd.Flags().Bool("dry-run", false, "resolve and show the plan without writing")
 	addTargetFlags(cmd)
+	addWorkshopFlag(cmd)
 	return cmd
 }
 
@@ -381,7 +420,7 @@ func shallowAdd(ctx context.Context, svc *service.Services, sm domain.ServerMods
 	for _, it := range content {
 		sm = sm.AddItem(it.PublishedFileID)
 		parsed := it.Parse()
-		for _, mod := range parsed.Mods {
+		for _, mod := range parsed.DefaultMods() { // optional extras found only on disk stay off
 			sm = sm.AddMod(domain.ModToken(mod, explicit))
 		}
 		for _, mp := range parsed.Maps {
@@ -434,6 +473,22 @@ func newModsShowCmd(st *store.Store) *cobra.Command {
 			}
 			key, _ := st.APIKey(profile)
 			svc := service.New(steamFactory(key), st)
+			// Read mod IDs where the given (or default) profile's server keeps
+			// its mods, like the commands that take a target do.
+			p, perr := st.Profile(profile)
+			if profile == "" {
+				p, perr = st.DefaultProfile()
+			}
+			if perr == nil {
+				svc.ContentPath, svc.Build = p.WorkshopContentPath, build.Parse(p.Build)
+			}
+			if v, _ := cmd.Flags().GetString("workshop-path"); v != "" {
+				wp, err := workshopPathFlag(v)
+				if err != nil {
+					return err
+				}
+				svc.ContentPath = wp
+			}
 
 			items, missing, err := svc.Details(cmd.Context(), args)
 			if err != nil {
@@ -459,7 +514,8 @@ func newModsShowCmd(st *store.Store) *cobra.Command {
 		},
 	}
 	cmd.ValidArgsFunction = completeInstalledIDs(st)
-	cmd.Flags().StringP("profile", "p", "", "use a profile's API key")
+	cmd.Flags().StringP("profile", "p", "", "use a profile's API key, build and Workshop content folder (default: the default profile's)")
+	cmd.Flags().String("workshop-path", "", "server's Workshop content folder, to read mod IDs from mod.info")
 	return cmd
 }
 
@@ -471,8 +527,18 @@ func printModDetails(cmd *cobra.Command, it *steam.WorkshopItem) {
 	}
 	cmd.Printf("%s  %s\n", styleInfo.Render(it.PublishedFileID), it.Title)
 	cmd.Printf("  type: %s   size: %s\n", kind, humanize.Bytes(uint64(it.FileSize)))
-	if len(parsed.Mods) > 0 {
-		cmd.Printf("  mod ids: %s\n", strings.Join(parsed.Mods, ", "))
+	if ids := parsed.DefaultMods(); len(ids) > 0 {
+		from := ""
+		if parsed.FromModInfo {
+			from = styleMuted.Render(" (from mod.info)")
+		}
+		cmd.Printf("  mod ids: %s%s\n", strings.Join(ids, ", "), from)
+	}
+	if len(parsed.Optional) > 0 {
+		cmd.Printf("  optional: %s %s\n", strings.Join(parsed.Optional, ", "), styleMuted.Render("(in mod.info, not on the Workshop page; not added by default)"))
+	}
+	if len(parsed.Alternates) > 0 {
+		cmd.Printf("  other build: %s %s\n", strings.Join(parsed.Alternates, ", "), styleMuted.Render("(the profile has no build set; this is the other build's ID)"))
 	}
 	if len(parsed.Maps) > 0 {
 		cmd.Printf("  maps: %s\n", strings.Join(parsed.Maps, ", "))
@@ -499,4 +565,37 @@ func removedFrom(before, after []string) []string {
 		}
 	}
 	return out
+}
+
+func wouldVerb(dryRun bool, done, would string) string {
+	if dryRun {
+		return would
+	}
+	return done
+}
+
+func itemTitleOf(it *steam.WorkshopItem) string {
+	if it.Title != "" {
+		return it.Title
+	}
+	return it.PublishedFileID
+}
+
+// buildHint is the command that sets the target's game build: a profile edit
+// for a stored profile; for an ad-hoc --file, saving it as a profile, since
+// only a profile can remember a build.
+func buildHint(t target) string {
+	if t.adHoc {
+		return "pzmod profile add --name <name> --file " + shellArg(t.iniPath()) + " --build <b41|b42>"
+	}
+	return "pzmod profile edit " + shellArg(t.profileID()) + " --build <b41|b42>"
+}
+
+func anyIn(ids []string, set map[string]bool) bool {
+	for _, id := range ids {
+		if set[id] {
+			return true
+		}
+	}
+	return false
 }

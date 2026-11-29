@@ -10,6 +10,7 @@ import (
 	"github.com/kldzj/pzmod/pkg/domain"
 	"github.com/kldzj/pzmod/pkg/service"
 	"github.com/kldzj/pzmod/internal/openurl"
+	"github.com/kldzj/pzmod/internal/pathutil"
 	"github.com/kldzj/pzmod/pkg/steam"
 )
 
@@ -27,6 +28,7 @@ type validate struct {
 	cursor   int
 	filter   filterState
 	offline  bool // the Workshop check failed (network, outage, key); only local checks ran
+	folderOK bool // the profile's Workshop content folder existed at the last run
 	shown    bool // results have been shown at least once
 }
 
@@ -36,9 +38,10 @@ func NewValidate() Screen { return &validate{loading: true, load: newLoader()} }
 func (v *validate) Title() string { return "Validate" }
 
 type validateMsg struct {
-	report domain.Report
-	extra  []domain.Finding
-	err    error
+	report   domain.Report
+	extra    []domain.Finding
+	err      error
+	folderOK bool // the profile's Workshop content folder exists (checked off the UI thread)
 }
 
 type revalidateMsg struct{}
@@ -50,12 +53,20 @@ func (v *validate) run(s *Session) tea.Cmd {
 	sm := s.Cfg.ServerMods()
 	b := s.Build()
 	profile := s.Profile // captured pointer; may be nil if no profile open
+	folder := ""
+	if profile != nil {
+		folder = profile.WorkshopContentPath
+	}
+	svc := s.Svc // the folder screen may swap s.Svc while this runs
 	return s.Do(func(ctx context.Context) tea.Msg {
-		report, err := s.Svc.Validate(ctx, sm, b)
+		// A stale network mount can block a stat for seconds, so check the
+		// folder here, once per run, and never from View.
+		folderOK := pathutil.DirExists(folder)
+		report, err := svc.Validate(ctx, sm, b)
 		if err != nil {
 			// Pinned entries are found from the config alone, so they can still
 			// be shown and fixed while the Workshop is unreachable.
-			return validateMsg{err: err, report: service.LocalChecks(sm, b)}
+			return validateMsg{err: err, report: service.LocalChecks(sm, b), folderOK: folderOK}
 		}
 		var extra []domain.Finding
 		if mp := domain.SuggestMapOrder(sm.Maps); len(mp.Moved) > 0 {
@@ -66,7 +77,7 @@ func (v *validate) run(s *Session) tea.Cmd {
 			})
 		}
 		if profile != nil {
-			if lp, lerr := s.Svc.SuggestLoadOrder(ctx, sm, *profile); lerr == nil && len(lp.Moved) > 0 {
+			if lp, lerr := svc.SuggestLoadOrder(ctx, sm, *profile); lerr == nil && len(lp.Moved) > 0 {
 				extra = append(extra, domain.Finding{
 					Code:     codeModOrder,
 					Severity: domain.SeverityInfo,
@@ -74,7 +85,7 @@ func (v *validate) run(s *Session) tea.Cmd {
 				})
 			}
 		}
-		return validateMsg{report: report, extra: extra}
+		return validateMsg{report: report, extra: extra, folderOK: folderOK}
 	})
 }
 
@@ -94,6 +105,7 @@ func (v *validate) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 		v.loading = false
 		v.shown = true
 		v.offline = msg.err != nil
+		v.folderOK = msg.folderOK
 		v.report = msg.report
 		v.findings = append(msg.report.Sorted(), msg.extra...)
 		if !v.offline { // a partial report would mislead the dashboard status line
@@ -139,10 +151,10 @@ func (v *validate) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 				v.cursor++
 			}
 		case "pgup":
-			h := max(3, s.BodyHeight()-7)
+			h := v.listHeight(s)
 			v.cursor = max(0, v.cursor-h)
 		case "pgdown":
-			h := max(3, s.BodyHeight()-7)
+			h := v.listHeight(s)
 			if n := len(v.shownFindings()); n > 0 {
 				v.cursor = min(n-1, v.cursor+h)
 			}
@@ -168,6 +180,11 @@ func (v *validate) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 				return v, nil
 			}
 			return v, v.fixAllPinned(s)
+		case "w":
+			if s.Profile == nil {
+				return v, Toast("open a profile to set its Workshop content folder")
+			}
+			return v, Push(NewWorkshopFolder())
 		case "enter":
 			if f, ok := v.current(); ok {
 				return v, v.fix(s, f)
@@ -240,8 +257,35 @@ func (v *validate) fix(s *Session, f domain.Finding) tea.Cmd {
 		s.Cfg.ApplyServerMods(out)
 		return tea.Batch(Toast(unpinToast(c)), func() tea.Msg { return revalidateMsg{} })
 	case domain.CodeUnknownModID:
-		s.Cfg.ApplyServerMods(s.Cfg.ServerMods().RemoveMod(f.Subject))
-		return tea.Batch(Toast("removed "+f.Subject), func() tea.Msg { return revalidateMsg{} })
+		subject := f.Subject
+		id := domain.ModID(subject)
+		if to := f.Replacement; to != "" && s.Cfg.ServerMods().EnabledBesides(domain.ModID(to), subject) {
+			// The ID it should be is already enabled: the entry just goes.
+			return ConfirmY("Remove "+strings.TrimSpace(subject)+" from Mods=?\n\n"+f.Message+".",
+				func() tea.Msg {
+					s.Cfg.ApplyServerMods(s.Cfg.ServerMods().RewriteMod(subject, to))
+					return tea.Batch(Toast("removed "+strings.TrimSpace(subject)+": "+domain.ModID(to)+" is already enabled"), func() tea.Msg { return revalidateMsg{} })()
+				})
+		}
+		if to := f.Replacement; to != "" {
+			// The item's mod.info spells the ID differently; offer that.
+			return ConfirmY("Rewrite "+strings.TrimSpace(subject)+" as "+to+"?\n\n"+f.Message+".",
+				func() tea.Msg {
+					s.Cfg.ApplyServerMods(s.Cfg.ServerMods().RewriteMod(subject, to))
+					return tea.Batch(Toast("rewrote "+strings.TrimSpace(subject)+" as "+to), func() tea.Msg { return revalidateMsg{} })()
+				})
+		}
+		// Removing is only right when the mod really is gone: a local mod, or
+		// one whose item states no Mod ID, shows up here too. So ask first.
+		why := f.Message + "."
+		if strings.Contains(f.Message, "not provided by any workshop item") && !strings.Contains(f.Message, " may come from ") {
+			why += " It may also be a local mod, or come from an item whose page lists no Mod ID."
+		}
+		return ConfirmY("Remove "+id+" from Mods=?\n\n"+why,
+			func() tea.Msg {
+				s.Cfg.ApplyServerMods(s.Cfg.ServerMods().RemoveMod(subject))
+				return tea.Batch(Toast("removed "+id), func() tea.Msg { return revalidateMsg{} })()
+			})
 	case domain.CodeDelisted, domain.CodeBanned:
 		id := f.Subject
 		return Confirm("Remove workshop item "+id+"?", func() tea.Msg {
@@ -254,6 +298,16 @@ func (v *validate) fix(s *Session, f domain.Finding) tea.Cmd {
 		return tea.Batch(Toast("map order updated"), func() tea.Msg { return revalidateMsg{} })
 	case codeModOrder:
 		return Push(NewLoadOrder())
+	case domain.CodeContentFolder:
+		if s.Profile != nil {
+			return Push(NewWorkshopFolder())
+		}
+		return Toast("open a profile to set its Workshop content folder")
+	case domain.CodeNoModID, domain.CodeIDSpelling:
+		if v.folderUnset(s) {
+			return Push(NewWorkshopFolder()) // its mod.info has the ID
+		}
+		return Toast("no automatic fix (w to change the Workshop content folder)")
 	default:
 		if findingItemID(f) != "" {
 			return Toast("no automatic fix - press o to open the mod's page")
@@ -289,6 +343,46 @@ func (v *validate) fixAllPinned(s *Session) tea.Cmd {
 		parts = append(parts, "removed "+plural(dropped, "duplicate", "duplicates"))
 	}
 	return tea.Batch(Toast(strings.Join(parts, ", ")+" (unsaved)"), func() tea.Msg { return revalidateMsg{} })
+}
+
+// noModIDCallout is how many items declare no mod ID when setting the
+// Workshop content folder would let pzmod read their mod.info instead (no
+// folder is set yet); 0 means no callout.
+func (v *validate) noModIDCallout(s *Session) int {
+	if !v.folderUnset(s) {
+		return 0
+	}
+	n := 0
+	for _, f := range v.findings {
+		if f.Code == domain.CodeNoModID {
+			n++
+		}
+	}
+	return n
+}
+
+// folderUnset reports whether a profile is open without a usable Workshop
+// content folder (none set, or the saved one is gone), so pointing pzmod at
+// one is the fix for items that declare no ID.
+func (v *validate) folderUnset(s *Session) bool {
+	return s.Profile != nil && !v.folderOK
+}
+
+// listHeight is how many finding rows fit: the body minus the screen's fixed
+// lines (scroll markers, blank, counts, hint) and whichever banner, filter and
+// callout lines are showing, so the footer is never cut off.
+func (v *validate) listHeight(s *Session) int {
+	extra := v.filter.chrome()
+	if v.offline {
+		extra += 2
+	}
+	if v.pinnedCount() > 0 {
+		extra++
+	}
+	if v.noModIDCallout(s) > 0 {
+		extra++
+	}
+	return max(3, s.BodyHeight()-7-extra)
 }
 
 // pinnedCount is how many findings are pinned Mods= entries.
@@ -352,7 +446,12 @@ func plural(n int, one, many string) string {
 
 // findingItemID returns the finding's Workshop item ID if its Subject is one
 // (numeric), else "". Used to offer "open in Steam" for item-level findings.
-func findingItemID(f domain.Finding) string { return parseWorkshopID(f.Subject) }
+func findingItemID(f domain.Finding) string {
+	if f.Code == domain.CodeContentFolder { // its subject is a path, not an item
+		return ""
+	}
+	return parseWorkshopID(f.Subject)
+}
 
 func actionable(code string) bool {
 	switch code {
@@ -402,11 +501,12 @@ func (v *validate) View(s *Session) string {
 	if len(shown) == 0 {
 		b.WriteString(th.Muted.Render(fmt.Sprintf("no matches for %q", v.filter.query)) + "\n\n")
 	}
-	h := max(3, s.BodyHeight()-7-v.filter.chrome())
+	h := v.listHeight(s)
 	start, end := listWindow(v.cursor, len(shown), h)
 	if start > 0 {
 		b.WriteString(th.Muted.Render(fmt.Sprintf("  ↑ %d more", start)) + "\n")
 	}
+	sm := s.Cfg.ServerMods()
 	for i := start; i < end; i++ {
 		f := shown[i]
 		sel := i == v.cursor
@@ -416,8 +516,14 @@ func (v *validate) View(s *Session) string {
 			label = pinnedLabel(s, f) // the callout below explains why
 		}
 		right := "manual"
-		if f.Code == codeModOrder {
+		if ((f.Code == domain.CodeNoModID || f.Code == domain.CodeIDSpelling) && v.folderUnset(s)) || (f.Code == domain.CodeContentFolder && s.Profile != nil) {
+			right = "↵ set folder"
+		} else if f.Code == codeModOrder {
 			right = "↵ open"
+		} else if f.Replacement != "" && !sm.EnabledBesides(domain.ModID(f.Replacement), f.Subject) {
+			right = "↵ rewrite"
+		} else if f.Code == domain.CodeUnknownModID {
+			right = "↵ remove" // name it: a plain "fix" here once removed working mods
 		} else if actionable(f.Code) {
 			right = "↵ fix"
 		}
@@ -431,12 +537,20 @@ func (v *validate) View(s *Session) string {
 	if n := v.pinnedCount(); n > 0 {
 		b.WriteString(th.Warn.Render(pinnedCallout(n, s.ContentWidth(), s.Build(), "F: fix all")) + "\n")
 	}
+	if n := v.noModIDCallout(s); n > 0 {
+		b.WriteString(th.Warn.Render(fitLine(s.ContentWidth(),
+			plural(n, "item declares no Mod ID on its Workshop page", "items declare no Mod ID on their Workshop pages")+" · w: read mod.info from the Workshop content folder",
+			plural(n, "item declares", "items declare")+" no Mod ID · w: set Workshop folder",
+			plural(n, "item", "items")+" without a Mod ID · w: fix")) + "\n")
+	}
 	b.WriteString(fmt.Sprintf("%s  %s  %s\n",
 		th.Error.Render(fmt.Sprintf("%d errors", countSeverity(shown, domain.SeverityError))),
 		th.Warn.Render(fmt.Sprintf("%d warnings", countSeverity(shown, domain.SeverityWarning))),
 		th.Muted.Render(fmt.Sprintf("%d info", countSeverity(shown, domain.SeverityInfo)))))
 	b.WriteString(th.Muted.Render(fitLine(s.ContentWidth(),
-		"↵: fix selected   o: open page   r: resolve all missing   /: filter   esc: back",
+		"↵: fix selected   o: open page   r: resolve all missing   w: Workshop folder   /: filter   esc: back",
+		"↵: fix   o: open page   r: resolve   w: folder   /: filter   esc: back",
+		"↵ fix · o page · r resolve · w folder · / filter", // the bottom bar has esc
 		"↵ fix · o page · r resolve · / filter · esc back")))
 	return pad(b.String())
 }

@@ -134,6 +134,26 @@ func (s ServerMods) replaceMod(old, token string) ServerMods {
 	return out
 }
 
+// EnabledBesides reports whether an entry of Mods= other than except
+// (matched exactly) loads modID, that is names it without a workshop pin.
+// RewriteMod(except, …) to that ID then drops except instead.
+func (s ServerMods) EnabledBesides(modID, except string) bool {
+	for _, t := range s.Mods {
+		if r := ParseModRef(t); t != except && r.ID == modID && !r.Pinned() {
+			return true
+		}
+	}
+	return false
+}
+
+// RewriteMod replaces the Mods= entry old (matched exactly, first occurrence)
+// with token, keeping its load-order position; when an entry that loads
+// already enables token's mod ID, old is dropped instead. No-op when old is
+// absent or token has no mod ID. Use it to apply a Finding's Replacement.
+func (s ServerMods) RewriteMod(old, token string) ServerMods {
+	return s.replaceMod(old, token)
+}
+
 // TokenChange records one Mods= entry rewritten by UnpinMod or UnpinMods. To
 // is empty when the entry was dropped because another entry that loads already
 // enables the same mod ID.

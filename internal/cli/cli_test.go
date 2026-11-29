@@ -672,3 +672,267 @@ func TestModsAddResolveCleansDeadTwinPin(t *testing.T) {
 		t.Errorf("file = %q; want the dead pin dropped and nothing else changed", data)
 	}
 }
+
+// writeContentDir lays out a Build 42 Workshop content folder holding item's mods.
+func writeContentDir(t *testing.T, item string, ids ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, id := range ids {
+		dir := filepath.Join(root, item, "mods", id, "42")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "mod.info"), []byte("id="+id+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func footerlessFake() steam.API {
+	return steamtest.New(
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "3453580134",
+			Title: "Right Click To Wear", Description: "Right click on any wearable item to equip it.\n"},
+	)
+}
+
+// TestValidateReadsModInfoWithWorkshopPath is #41 from the CLI: with
+// --workshop-path the mod ID comes from mod.info, so a correctly configured
+// server validates clean; without it, validate says how to point pzmod there.
+func TestValidateReadsModInfoWithWorkshopPath(t *testing.T) {
+	st := testStore(t)
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	useFakeSteam(t, footerlessFake())
+	ini := writeINI(t, "WorkshopItems=3453580134\nMods=\\DELRAN_CLICK_TO_WEAR\n")
+	content := writeContentDir(t, "3453580134", "DELRAN_CLICK_TO_WEAR")
+
+	out, err := run(t, st, "validate", "--file", ini)
+	if err != nil {
+		t.Fatalf("warnings only, so validate should pass: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "declares no Mod ID on its Workshop page") ||
+		!strings.Contains(out, "hint: point pzmod at the server's Workshop content folder") ||
+		!strings.Contains(out, "--file "+shellArg(ini)+" --workshop-path <folder>") {
+		t.Errorf("without a content folder, validate should explain and hint:\n%s", out)
+	}
+
+	out, err = run(t, st, "validate", "--file", ini, "--workshop-path", content)
+	if err != nil || !strings.Contains(out, "no problems found") {
+		t.Errorf("with the content folder the config is clean; err=%v\n%s", err, out)
+	}
+
+	// A profile whose saved folder isn't there gets one hint, not two.
+	p, err := st.AddProfile(store.Profile{Name: "fresh", IniPath: ini, Build: "b42", WorkshopContentPath: filepath.Join(content, "not-yet")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, st, "validate", "--profile", p.ID)
+	if err != nil {
+		t.Fatalf("validate: %v\n%s", err, out)
+	}
+	if strings.Count(out, "hint:") != 1 || !strings.Contains(out, "once it's there") {
+		t.Errorf("a missing saved folder should give one hint:\n%s", out)
+	}
+}
+
+func TestProfileEdit(t *testing.T) {
+	st := testStore(t)
+	ini := writeINI(t, "Mods=\n")
+	p, err := st.AddProfile(store.Profile{Name: "srv", IniPath: ini, Build: "b42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := t.TempDir()
+
+	if out, err := run(t, st, "profile", "edit", p.ID, "--workshop-path", content); err != nil || !strings.Contains(out, "updated profile "+p.ID) {
+		t.Fatalf("edit: %v\n%s", err, out)
+	}
+	got, _ := st.Profile(p.ID)
+	if got.WorkshopContentPath != content || got.Build != "b42" || got.Name != "srv" || got.IniPath != ini {
+		t.Errorf("profile = %+v; want only the Workshop path changed", got)
+	}
+
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--build", "b43"}, "unknown build"},
+		{[]string{"--name", " "}, "--name cannot be empty"},
+		{nil, "nothing to change"},
+	} {
+		if _, err := run(t, st, append([]string{"profile", "edit", p.ID}, c.args...)...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("edit %v: err = %v; want %q", c.args, err, c.want)
+		}
+	}
+
+	// A fresh server creates its content folder on its first download, so
+	// a folder that isn't there yet is kept, with a note.
+	missing := filepath.Join(content, "missing")
+	if out, err := run(t, st, "profile", "edit", p.ID, "--workshop-path", missing); err != nil || !strings.Contains(out, "doesn't exist yet") {
+		t.Errorf("edit to a folder not created yet: err=%v out=%q; want it kept with a note", err, out)
+	}
+	if got, _ := st.Profile(p.ID); got.WorkshopContentPath != missing {
+		t.Errorf("stored folder = %q; want %q", got.WorkshopContentPath, missing)
+	}
+	if _, err := run(t, st, "profile", "edit", p.ID, "--workshop-path", ini); err == nil || !strings.Contains(err.Error(), "is a file, not a folder") {
+		t.Errorf("a file as --workshop-path: err = %v; want it rejected", err)
+	}
+	if _, err := run(t, st, "profile", "add", "--name", "x", "--file", ini, "--workshop-path", ini); err == nil || !strings.Contains(err.Error(), "is a file, not a folder") {
+		t.Errorf("profile add with a file as --workshop-path: err = %v; want it rejected", err)
+	}
+
+	if _, err := run(t, st, "profile", "edit", p.ID, "--workshop-path", "", "--build", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Profile(p.ID); got.WorkshopContentPath != "" || got.Build != "" {
+		t.Errorf("clearing: profile = %+v; want no Workshop path and no build", got)
+	}
+}
+
+func TestDoctorWorkshopContent(t *testing.T) {
+	st := testStore(t)
+	ini := writeINI(t, "WorkshopItems=3453580134\nMods=\\DELRAN_CLICK_TO_WEAR\n")
+	content := writeContentDir(t, "3453580134", "DELRAN_CLICK_TO_WEAR")
+	check := func(args ...string) doctorCheckJSON {
+		t.Helper()
+		out, _ := run(t, st, append([]string{"doctor", "--file", ini, "--offline", "--json"}, args...)...)
+		var got doctorJSON
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("unmarshal %q: %v", out, err)
+		}
+		for _, c := range got.Checks {
+			if c.Name == "workshop-content" {
+				return c
+			}
+		}
+		t.Fatalf("no workshop-content check in %+v", got.Checks)
+		return doctorCheckJSON{}
+	}
+	if c := check("--workshop-path", content); c.Status != "ok" || !strings.Contains(c.Detail, "1 of 1 installed items") {
+		t.Errorf("set and populated = %+v", c)
+	}
+	if c := check("--workshop-path", t.TempDir()); c.Status != "warn" || !strings.Contains(c.Detail, "none of the 1 installed items") {
+		t.Errorf("set but wrong folder = %+v", c)
+	}
+	// A mistyped --workshop-path is an error up front, not a folder that
+	// makes every item look "not downloaded".
+	out, err := run(t, st, "doctor", "--file", ini, "--offline", "--workshop-path", filepath.Join(content, "missing"))
+	if err == nil || !strings.Contains(out, "no Workshop content folder at") {
+		t.Errorf("mistyped --workshop-path: err=%v out=%q; want it rejected", err, out)
+	}
+
+	// A profile's saved folder that has since gone away (an unmounted disk)
+	// is reported by the check itself.
+	gone := t.TempDir()
+	p, perr := st.AddProfile(store.Profile{Name: "gone", IniPath: ini, Build: "b42", WorkshopContentPath: gone})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = run(t, st, "doctor", "--profile", p.ID, "--offline", "--json")
+	var got doctorJSON
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal %q: %v", out, err)
+	}
+	found := false
+	for _, c := range got.Checks {
+		if c.Name == "workshop-content" && c.Status == "warn" && strings.Contains(c.Detail, "isn't there (yet)") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("checks = %+v; want a workshop-content warning that the folder isn't there", got.Checks)
+	}
+
+	if _, err := run(t, st, "validate", "--file", ini, "--workshop-path", filepath.Join(content, "missing")); err == nil || !strings.Contains(err.Error(), "no Workshop content folder at") {
+		t.Errorf("validate with a mistyped --workshop-path: err = %v; want it rejected", err)
+	}
+	if _, err := run(t, st, "--workshop-path", content); err == nil || !strings.Contains(err.Error(), "needs --file or --profile") {
+		t.Errorf("bare pzmod --workshop-path: err = %v; want it rejected", err)
+	}
+}
+
+// TestModsShowReportsModInfo locks the JSON agents rely on: where the IDs came
+// from, and which extras are not added by default.
+func TestModsShowReportsModInfo(t *testing.T) {
+	st := testStore(t)
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	useFakeSteam(t, steamtest.New(
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100",
+			Title: "With extras", Description: "Mod ID: Main\n"},
+	))
+	content := writeContentDir(t, "100", "Main", "Main_test")
+	out, err := run(t, st, "mods", "show", "100", "--workshop-path", content, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got modShowResultJSON
+	if uerr := json.Unmarshal([]byte(out), &got); uerr != nil || len(got.Items) != 1 {
+		t.Fatalf("unmarshal %q: %v", out, uerr)
+	}
+	it := got.Items[0]
+	if !reflect.DeepEqual(it.ModIDs, []string{"Main"}) || it.ModIDsFrom != "mod.info" || !reflect.DeepEqual(it.OptionalIDs, []string{"Main_test"}) {
+		t.Errorf("mods show = %+v; want Main from mod.info, Main_test optional", it)
+	}
+}
+
+// TestModsAddUsesModInfo locks the default (shallow) add path: optional extras
+// stay off, and with no build set a mod folder contributes one ID (its Build 42
+// choice) rather than both builds' IDs, only one of which can be real.
+func TestModsAddUsesModInfo(t *testing.T) {
+	st := testStore(t)
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	useFakeSteam(t, steamtest.New(
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100",
+			Title: "With extras", Description: "Mod ID: Main\n"},
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "200",
+			Title: "Renamed for B42", Description: "Prose only.\n"},
+	))
+	content := writeContentDir(t, "100", "Main", "Main_test")
+	versioned := filepath.Join(content, "200", "mods", "Renamed")
+	if err := os.MkdirAll(filepath.Join(versioned, "42"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(versioned, "mod.info"), []byte("id=OldName\n"), 0644)
+	_ = os.WriteFile(filepath.Join(versioned, "42", "mod.info"), []byte("id=NewName\n"), 0644)
+
+	ini := writeINI(t, "WorkshopItems=\nMods=\nMap=\n")
+	out, err := run(t, st, "mods", "add", "100", "200", "--file", ini, "--workshop-path", content, "--no-backup")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Renamed for B42 has different mod IDs per game build: added NewName, OldName left off") ||
+		!strings.Contains(out, "pzmod profile add --name <name> --file "+shellArg(ini)+" --build <b41|b42>") {
+		t.Errorf("mods add should say it picked one build's ID:\n%s", out)
+	}
+	if data, _ := os.ReadFile(ini); string(data) != "WorkshopItems=100;200\nMods=Main;NewName\nMap=\n" {
+		t.Errorf("file = %q; want Main and NewName only", data)
+	}
+	if !strings.Contains(out, "mods: Main, NewName") {
+		t.Errorf("mods add should name the mod IDs it wrote:\n%s", out)
+	}
+	// A dry run shows the same note; adding again notes nothing new.
+	ini2 := writeINI(t, "WorkshopItems=\nMods=\nMap=\n")
+	if out, _ := run(t, st, "mods", "add", "200", "--file", ini2, "--workshop-path", content, "--dry-run"); !strings.Contains(out, "would add NewName, OldName left off") {
+		t.Errorf("dry run should note the per-build pick:\n%s", out)
+	}
+	if out, err := run(t, st, "mods", "add", "200", "--file", ini, "--workshop-path", content, "--no-backup"); err != nil || strings.Contains(out, "different mod IDs per game build") {
+		t.Errorf("re-adding an enabled item should succeed and note nothing: err=%v\n%s", err, out)
+	}
+
+	// JSON lists them too; an ID already enabled is not listed again.
+	ini = writeINI(t, "WorkshopItems=\nMods=Main\nMap=\n")
+	out, err = run(t, st, "mods", "add", "100", "200", "--file", ini, "--workshop-path", content, "--no-backup", "--json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var got shallowAddJSON
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal %q: %v", out, err)
+	}
+	if !reflect.DeepEqual(got.AddMods, []string{"NewName"}) || got.AddMaps == nil {
+		t.Errorf("addMods = %v, addMaps = %v; want [NewName] and []", got.AddMods, got.AddMaps)
+	}
+}

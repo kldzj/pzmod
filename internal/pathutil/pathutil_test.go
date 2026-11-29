@@ -53,3 +53,17 @@ func TestExistsHelpers(t *testing.T) {
 		t.Error("DirExists wrong for dir/file")
 	}
 }
+
+// TestAbbreviateRoundTrips locks that every path Abbreviate shows expands back
+// to the same path, on any OS (Windows abbreviates to "~\\...").
+func TestAbbreviateRoundTrips(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, p := range []string{home, filepath.Join(home, "Steam", "steamapps")} {
+		if got := Expand(Abbreviate(p)); got != p {
+			t.Errorf("Expand(Abbreviate(%q)) = %q", p, got)
+		}
+	}
+}

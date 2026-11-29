@@ -26,10 +26,11 @@ type getJSON struct {
 
 // findingJSON is one validation finding in JSON form.
 type findingJSON struct {
-	Severity string `json:"severity"`
-	Code     string `json:"code"`
-	Subject  string `json:"subject,omitempty"`
-	Message  string `json:"message"`
+	Severity    string `json:"severity"`
+	Code        string `json:"code"`
+	Subject     string `json:"subject,omitempty"`
+	Message     string `json:"message"`
+	Replacement string `json:"replacement,omitempty"` // the Mods= entry that should replace subject
 }
 
 // validateJSON is the shape of `validate --json`.
@@ -117,6 +118,8 @@ func newResolveJSON(plan service.ResolvePlan) resolveJSON {
 // shallowAddJSON is the shape of `mods add --json` without --resolve-deps.
 type shallowAddJSON struct {
 	Added    []string `json:"added"`
+	AddMods  []string `json:"addMods"` // mod IDs written to Mods= (rewrites are under repaired)
+	AddMaps  []string `json:"addMaps"`
 	Missing  []string `json:"missing"`
 	DryRun   bool     `json:"dryRun"`
 	Repaired []string `json:"repaired"` // pinned entries the add rewrote in place
@@ -125,14 +128,17 @@ type shallowAddJSON struct {
 // modShowJSON is one item in `mods show --json`. Field names are our own, not
 // the Steam API's, matching the searchItemJSON precedent.
 type modShowJSON struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Type        string   `json:"type"` // "mod" | "collection"
-	FileSize    int64    `json:"fileSize"`
-	ModIDs      []string `json:"modIds"`
-	MapFolders  []string `json:"mapFolders"`
-	ChildIDs    []string `json:"childIds"`
-	Description string   `json:"description"`
+	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	Type         string   `json:"type"` // "mod" | "collection"
+	FileSize     int64    `json:"fileSize"`
+	ModIDs       []string `json:"modIds"`          // the IDs added by default
+	ModIDsFrom   string   `json:"modIdsFrom"`      // "mod.info" or "page"
+	OptionalIDs  []string `json:"optionalModIds"`  // in mod.info but not on the page; not added by default
+	AlternateIDs []string `json:"alternateModIds"` // no build set: the other build's IDs; not added by default
+	MapFolders   []string `json:"mapFolders"`
+	ChildIDs     []string `json:"childIds"`
+	Description  string   `json:"description"`
 }
 
 // modShowResultJSON is the shape of `mods show --json`.
@@ -149,14 +155,17 @@ func newModShowJSON(it *steam.WorkshopItem) modShowJSON {
 		typ = "collection"
 	}
 	return modShowJSON{
-		ID:          it.PublishedFileID,
-		Title:       it.Title,
-		Type:        typ,
-		FileSize:    int64(it.FileSize),
-		ModIDs:      orEmpty(parsed.Mods),
-		MapFolders:  orEmpty(parsed.Maps),
-		ChildIDs:    orEmpty(it.GetChildIDs()),
-		Description: it.Description,
+		ID:           it.PublishedFileID,
+		Title:        it.Title,
+		Type:         typ,
+		FileSize:     int64(it.FileSize),
+		ModIDs:       orEmpty(parsed.DefaultMods()),
+		ModIDsFrom:   modIDsFrom(parsed),
+		OptionalIDs:  orEmpty(parsed.Optional),
+		AlternateIDs: orEmpty(parsed.Alternates),
+		MapFolders:   orEmpty(parsed.Maps),
+		ChildIDs:     orEmpty(it.GetChildIDs()),
+		Description:  it.Description,
 	}
 }
 
@@ -199,4 +208,12 @@ type doctorCheckJSON struct {
 type doctorJSON struct {
 	Checks []doctorCheckJSON `json:"checks"`
 	OK     bool              `json:"ok"`
+}
+
+// modIDsFrom names where an item's mod IDs came from.
+func modIDsFrom(p *steam.ParsedItem) string {
+	if p.FromModInfo {
+		return "mod.info"
+	}
+	return "page"
 }

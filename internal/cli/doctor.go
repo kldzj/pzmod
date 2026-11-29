@@ -2,9 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"os"
 
+	"github.com/kldzj/pzmod/internal/pathutil"
 	"github.com/kldzj/pzmod/pkg/build"
 	"github.com/kldzj/pzmod/pkg/domain"
+	"github.com/kldzj/pzmod/pkg/modinfo"
 	"github.com/kldzj/pzmod/pkg/store"
 	"github.com/spf13/cobra"
 )
@@ -58,6 +61,8 @@ func newDoctorCmd(st *store.Store) *cobra.Command {
 				checks = append(checks, doctorCheckJSON{Name: "mod-entries", Status: "ok", Detail: "no pinned Mods= entries"})
 			}
 
+			checks = append(checks, workshopContentCheck(cmd, t, sm.WorkshopItems))
+
 			b := t.build()
 			if b == build.Unknown {
 				checks = append(checks, doctorCheckJSON{Name: "build", Status: "warn", Detail: "no build declared (b41/b42); compatibility checks limited"})
@@ -96,6 +101,7 @@ func newDoctorCmd(st *store.Store) *cobra.Command {
 	}
 	cmd.Flags().Bool("offline", false, "skip checks that need the Steam API")
 	addTargetFlags(cmd)
+	addWorkshopFlag(cmd)
 	return cmd
 }
 
@@ -139,4 +145,36 @@ func doctorTag(status string) string {
 	default:
 		return styleMuted.Render("SKIP")
 	}
+}
+
+// workshopContentCheck reports whether pzmod can read the installed items'
+// mod.info files. Unset is not a problem by itself (mod IDs then come from
+// Workshop pages), so it only warns when this machine has a content folder that
+// holds the server's items and could simply be pointed at.
+func workshopContentCheck(cmd *cobra.Command, t target, items []string) doctorCheckJSON {
+	c := doctorCheckJSON{Name: "workshop-content"}
+	if path := t.profile.WorkshopContentPath; path != "" {
+		shown := pathutil.Abbreviate(path)
+		if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
+			c.Status, c.Detail = "warn", "Workshop content folder isn't there (yet): "+shown+"; mod IDs come from Workshop pages until it is"
+			return c
+		}
+		n := modinfo.CountItems(path, items)
+		if len(items) > 0 && n == 0 {
+			c.Status, c.Detail = "warn", fmt.Sprintf("none of the %d installed items are in %s; is it the server's content folder?", len(items), shown)
+			return c
+		}
+		c.Status, c.Detail = "ok", fmt.Sprintf("%d of %d installed items downloaded in %s (mod IDs read from mod.info)", n, len(items), shown)
+		return c
+	}
+	for _, cand := range modinfo.CandidateRoots() {
+		if n := modinfo.CountItems(cand, items); n > 0 {
+			c.Status = "warn"
+			c.Detail = fmt.Sprintf("not set, but %s holds %d of %d installed items; to read mod IDs from mod.info, run `%s`",
+				pathutil.Abbreviate(cand), n, len(items), workshopHint(cmd, t, cand))
+			return c
+		}
+	}
+	c.Status, c.Detail = "skip", "not set: mod IDs come from Workshop pages only"
+	return c
 }

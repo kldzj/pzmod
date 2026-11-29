@@ -98,6 +98,7 @@ pzmod --file path/to/servertest.ini
 
 # Scriptable subcommands (use --file or --profile, or the default profile)
 pzmod profile add --name "My Server" --file path/to/servertest.ini --build b41
+pzmod profile edit --workshop-path ~/pzserver/steamapps/workshop/content/108600
 pzmod set name "My Server"
 pzmod get list
 pzmod search hydrocraft
@@ -146,6 +147,29 @@ known config keys.
 pzmod is free and open source. If it saves you time running your server,
 please consider [**sponsoring its development on GitHub**](https://github.com/sponsors/kldzj).
 It directly funds new features and maintenance. ♥
+
+## Mod IDs from mod.info
+
+The game loads each mod by the `id=` in its `mod.info` file; the "Mod ID:" line
+on a Workshop page is only a convention, and some pages leave it out or bury it
+in formatting. Point pzmod at the server's Workshop content folder (where the
+server downloads mods, usually `.../steamapps/workshop/content/108600`) and it
+reads the IDs from `mod.info` instead, the way your build's loader does. Missing
+or garbled page footers then stop causing false warnings, and Build 42
+`require=` lines improve the load-order suggestion.
+
+```bash
+pzmod profile edit --workshop-path ~/pzserver/steamapps/workshop/content/108600
+pzmod validate --file servertest.ini --workshop-path /srv/pz/steamapps/workshop/content/108600
+```
+
+IDs on disk that the page doesn't name (test or alternative versions an item
+ships alongside its main mod) are listed as optional and stay off when you add
+the item. A folder that doesn't exist yet can be saved, since a new server
+creates it on its first mod download; `pzmod validate` reports it until then.
+
+In the terminal app, press `w` on the Validate screen. `pzmod doctor` reports
+whether the folder is set and suggests one it finds on this machine.
 
 ## Build 42 mod entries
 

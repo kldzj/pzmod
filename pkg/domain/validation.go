@@ -39,6 +39,8 @@ const (
 	CodeBuildCompat       = "build-compat"
 	CodeModIDClash        = "mod-id-clash"
 	CodePinnedModRef      = "pinned-mod-ref"
+	CodeContentFolder     = "content-folder"
+	CodeIDSpelling        = "mod-id-spelling"
 )
 
 // Finding is one validation result.
@@ -47,6 +49,9 @@ type Finding struct {
 	Code     string
 	Message  string
 	Subject  string // the mod ID or workshop ID the finding concerns
+	// Replacement, when set, is the Mods= entry that should replace Subject:
+	// the fix the message describes (see ServerMods.RewriteMod).
+	Replacement string
 }
 
 // Report is an ordered set of findings.

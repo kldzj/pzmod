@@ -22,6 +22,7 @@ import (
 type confirmState struct {
 	prompt    string
 	onConfirm tea.Cmd
+	onlyY     bool
 }
 
 type model struct {
@@ -201,7 +202,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case ConfirmMsg:
-		m.confirm = &confirmState{prompt: msg.Prompt, onConfirm: msg.OnConfirm}
+		m.confirm = &confirmState{prompt: msg.Prompt, onConfirm: msg.OnConfirm, onlyY: msg.OnlyY}
 		return m, nil
 	case updateAvailableMsg:
 		// A newer release exists: keep a persistent hint in the top bar and
@@ -231,6 +232,9 @@ func (m *model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return m, tea.Quit // force quit from any confirmation dialog
 	case "y", "enter":
+		if msg.String() == "enter" && m.confirm.onlyY {
+			return m, nil
+		}
 		cmd := m.confirm.onConfirm
 		m.confirm = nil
 		return m, cmd
@@ -279,7 +283,18 @@ func (m *model) View() string {
 func (m *model) confirmBox() string {
 	th := m.s.Theme
 	buttons := th.Badge.Render(" Yes ") + th.Muted.Render("  (y)    ") + th.Subtitle.Render("No") + th.Muted.Render(" (n/esc)")
-	return th.Box.Render(m.confirm.prompt + "\n\n" + buttons)
+	// Wrap the prompt so the box fits narrow terminals: room for the box's
+	// border and padding, and never wider than a comfortable reading width.
+	width := min(64, max(20, m.s.Width-8))
+	var lines []string
+	for _, para := range strings.Split(m.confirm.prompt, "\n") {
+		if strings.TrimSpace(para) == "" {
+			lines = append(lines, "")
+			continue
+		}
+		lines = append(lines, wrapWords(para, width)...)
+	}
+	return th.Box.Render(strings.Join(lines, "\n") + "\n\n" + buttons)
 }
 
 func (m *model) renderTopBar() string {

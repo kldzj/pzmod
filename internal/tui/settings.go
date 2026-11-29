@@ -6,7 +6,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kldzj/pzmod/pkg/service"
 	"github.com/kldzj/pzmod/pkg/steam"
 )
 
@@ -92,7 +91,7 @@ func (st *settings) save(s *Session) tea.Cmd {
 		return Fail(err)
 	}
 	// Rebuild the service layer so subsequent Steam calls use the new key.
-	s.Svc = service.New(steam.New(key), s.Store)
+	s.Svc = s.NewServices(key)
 	// Return to the previous screen (the profile menu on first run, the dashboard
 	// from the settings jump) and confirm via a toast, since this screen goes away.
 	return tea.Batch(Toast("API key saved"), Pop())

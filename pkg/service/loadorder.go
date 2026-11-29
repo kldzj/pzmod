@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/kldzj/pzmod/pkg/build"
 	"github.com/kldzj/pzmod/pkg/domain"
 	"github.com/kldzj/pzmod/pkg/steam"
 	"github.com/kldzj/pzmod/pkg/store"
@@ -14,7 +15,12 @@ import (
 // configured and present) from on-disk mod.info "require=" fields, then biases
 // framework/library mods toward the front. It only suggests; the caller applies.
 func (s *Services) SuggestLoadOrder(ctx context.Context, sm domain.ServerMods, profile store.Profile) (domain.OrderPlan, error) {
-	items, _, err := s.Steam.GetDetails(ctx, sm.WorkshopItems)
+	b := build.Parse(profile.Build)
+	root := s.ContentPath // a one-off --workshop-path wins over the profile's own
+	if root == "" {
+		root = profile.WorkshopContentPath
+	}
+	items, _, err := s.fetchFrom(ctx, sm.WorkshopItems, root, b)
 	if err != nil {
 		return domain.OrderPlan{}, err
 	}
@@ -24,7 +30,7 @@ func (s *Services) SuggestLoadOrder(ctx context.Context, sm domain.ServerMods, p
 	for _, item := range items {
 		childIDs = append(childIDs, item.GetChildIDs()...)
 	}
-	children, _, err := s.Steam.GetDetails(ctx, domain.Dedupe(childIDs))
+	children, _, err := s.fetchFrom(ctx, domain.Dedupe(childIDs), root, b)
 	if err != nil {
 		return domain.OrderPlan{}, err
 	}
@@ -88,10 +94,23 @@ func (s *Services) SuggestLoadOrder(ctx context.Context, sm domain.ServerMods, p
 		}
 	}
 
-	// Optional on-disk enrichment via mod.info require= edges (keyed by mod ID).
-	for mod, info := range s.providerFor(profile).Lookup(modIDsOf(sm.Mods)) {
-		for _, req := range info.Require {
-			addEdge(mod, req)
+	// Optional on-disk enrichment via mod.info require= edges (keyed by mod
+	// ID). The fetched items already carry them for the profile's build; a
+	// test or external provider without that falls back to Lookup.
+	enriched := false
+	for _, item := range append(append([]steam.WorkshopItem{}, items...), children...) {
+		for _, lm := range item.LocalMods {
+			enriched = true
+			for _, req := range lm.Requires {
+				addEdge(lm.ID, req)
+			}
+		}
+	}
+	if !enriched {
+		for mod, info := range s.providerFor(profile).Lookup(modIDsOf(sm.Mods)) {
+			for _, req := range info.Require {
+				addEdge(mod, req)
+			}
 		}
 	}
 

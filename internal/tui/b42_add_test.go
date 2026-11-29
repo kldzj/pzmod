@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -336,5 +337,439 @@ func TestLongToastFitsNarrowTerminal(t *testing.T) {
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
 	waitForText(t, tm, "unsaved changes")
 	tm.Send(keyRune('y'))
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestValidateUnknownModAsksFirst locks that the "not provided" fix asks before
+// removing: the mod may be a local one or come from an item whose page lists
+// no Mod ID, and removing a working mod is the worst outcome.
+func TestValidateUnknownModAsksFirst(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100",
+		Title: "Cool Mod", Description: "Mod ID: CoolMod\n"})
+	tm, m := openB42Model(t, fake, "Mods=\\CoolMod;\\Ghost\nWorkshopItems=100\nMap=\n", NewValidate())
+	waitForText(t, tm, "Ghost is enabled but not provided")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "Remove Ghost from Mods=?")
+	if got := m.s.Cfg.ServerMods().Mods; !reflect.DeepEqual(got, []string{`\CoolMod`, `\Ghost`}) {
+		t.Fatalf("Mods changed before confirming: %v", got)
+	}
+	tm.Send(keyRune('y'))
+	waitForText(t, tm, "removed Ghost")
+	if got := m.s.Cfg.ServerMods().Mods; !reflect.DeepEqual(got, []string{`\CoolMod`}) {
+		t.Errorf("Mods = %v; want [\\CoolMod]", got)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	waitForText(t, tm, "unsaved changes")
+	tm.Send(keyRune('y'))
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestValidateSetsWorkshopFolder is #41 in the terminal app: the callout points
+// at w, the folder is saved to the profile, and validation re-runs reading the
+// mod ID from mod.info, so the false warnings go away.
+func TestValidateSetsWorkshopFolder(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "3453580134",
+		Title: "Right Click To Wear", Description: "Right click on any wearable item to equip it.\n"})
+	content := t.TempDir()
+	dir := filepath.Join(content, "3453580134", "mods", "DelranClickToWear", "42")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mod.info"), []byte("name=Right Click To Wear\nid=DELRAN_CLICK_TO_WEAR\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	tm, m := openB42Model(t, fake, "Mods=\\DELRAN_CLICK_TO_WEAR\nWorkshopItems=3453580134\nMap=\n", NewValidate())
+	waitForText(t, tm, "w: read mod.info from the Workshop content folder")
+	tm.Send(keyRune('w'))
+	waitForText(t, tm, "The folder the server downloads mods into")
+	for _, r := range content {
+		tm.Send(keyRune(r))
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		return bytes.Contains(b, []byte("no problems found"))
+	}, teatest.WithDuration(3*time.Second), teatest.WithCheckInterval(20*time.Millisecond))
+	if got, _ := m.s.Store.Profile(m.s.Profile.ID); got.WorkshopContentPath != content {
+		t.Errorf("stored Workshop path = %q; want %q", got.WorkshopContentPath, content)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestValidateFooterSurvivesCallouts locks the layout: with a long list and
+// both callouts showing at 80x24, the counts and key hints stay on screen.
+func TestValidateFooterSurvivesCallouts(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100",
+		Title: "Footerless", Description: "Prose.\n"})
+	mods := []string{`100\P1`, `100\P2`}
+	for i := 0; i < 40; i++ {
+		mods = append(mods, fmt.Sprintf(`\Unknown%02d`, i))
+	}
+	tm, m := openB42Model(t, fake, "Mods="+strings.Join(mods, ";")+"\nWorkshopItems=100\nMap=\n", NewValidate())
+	tm.Send(tea.WindowSizeMsg{Width: 80, Height: 24})
+	waitForText(t, tm, "w: set Workshop folder")
+	view := m.View()
+	if lines := strings.Count(view, "\n") + 1; lines > 24 {
+		t.Errorf("frame is %d lines at a 24-line terminal", lines)
+	}
+	for _, want := range []string{"entries are pinned", "no Mod ID", "errors", "esc"} {
+		if !strings.Contains(stripANSI(view), want) {
+			t.Errorf("footer line with %q was cut off:\n%s", want, stripANSI(view))
+		}
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestAddSheetLeavesOptionalExtrasOff locks the add side of mod.info reading:
+// an extra the item ships but its page doesn't name is listed, labelled and
+// unticked, so adding the item enables only what its author intends.
+func TestAddSheetLeavesOptionalExtrasOff(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	content := t.TempDir()
+	for _, id := range []string{"Main", "Main_test"} {
+		dir := filepath.Join(content, "100100", "mods", id, "42")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "mod.info"), []byte("id="+id+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.New(store.WithRoot(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ini := filepath.Join(t.TempDir(), "server.ini")
+	if err := os.WriteFile(ini, []byte("Mods=\nWorkshopItems=\nMap=\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := st.AddProfile(store.Profile{Name: "B42", IniPath: ini, Build: "b42", WorkshopContentPath: content})
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100100",
+		Title: "With Extras", Description: "Mod ID: Main\n"})
+	m := New(nil, st, context.Background(), NewInstalled())
+	m.s.NewSteam = func(string) steam.API { return fake }
+	if err := m.s.OpenProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(100, 30))
+	tm.Send(tea.WindowSizeMsg{Width: 100, Height: 30})
+	waitForText(t, tm, "nothing installed yet")
+
+	tm.Send(keyRune('a'))
+	waitForText(t, tm, "Workshop ID")
+	for _, r := range "100100" {
+		tm.Send(keyRune(r))
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "Main_test (optional, not on the Workshop page)")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // apply as prefilled
+	waitForText(t, tm, "added With Extras")
+	if got, want := m.s.Cfg.ServerMods().Mods, []string{`\Main`}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Mods = %v; want %v (the optional extra stays off)", got, want)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	waitForText(t, tm, "unsaved changes")
+	tm.Send(keyRune('y'))
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// openAdHoc opens a config the way `pzmod --file` does: its profile is not in
+// the store, so nothing can be saved to it.
+func openAdHoc(t *testing.T, fake *steamtest.Fake, iniBody string, p store.Profile, initial Screen, w, h int) (*teatest.TestModel, *model) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	st, err := store.New(store.WithRoot(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ini := filepath.Join(t.TempDir(), "server.ini")
+	if err := os.WriteFile(ini, []byte(iniBody), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	p.ID, p.IniPath = store.EphemeralProfileID(ini), ini
+	m := New(nil, st, context.Background(), initial)
+	m.s.NewSteam = func(string) steam.API { return fake }
+	if err := m.s.OpenProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(w, h))
+	tm.Send(tea.WindowSizeMsg{Width: w, Height: h})
+	return tm, m
+}
+
+func footerlessContent(t *testing.T, item, id string) string {
+	t.Helper()
+	content := t.TempDir()
+	dir := filepath.Join(content, item, "mods", id, "42")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mod.info"), []byte("id="+id+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return content
+}
+
+// TestWorkshopFolderAdHocSession locks `pzmod --file`: there is no stored
+// profile to save to, so the folder applies to this session and says so.
+func TestWorkshopFolderAdHocSession(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "3453580134",
+		Title: "Right Click To Wear", Description: "Prose.\n"})
+	content := footerlessContent(t, "3453580134", "DELRAN_CLICK_TO_WEAR")
+	tm, m := openAdHoc(t, fake, "Mods=\\DELRAN_CLICK_TO_WEAR\nWorkshopItems=3453580134\nMap=\n",
+		store.Profile{Name: "server.ini", Build: "b42"}, NewValidate(), 100, 30)
+	waitForText(t, tm, "↵ set folder")
+	tm.Send(keyRune('w'))
+	waitForText(t, tm, "The folder the server downloads mods into")
+	for _, r := range content {
+		tm.Send(keyRune(r))
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		return bytes.Contains(b, []byte("for this session only")) && bytes.Contains(b, []byte("no problems found"))
+	}, teatest.WithDuration(3*time.Second), teatest.WithCheckInterval(20*time.Millisecond))
+	if m.s.Profile.WorkshopContentPath != content {
+		t.Errorf("session folder = %q; want %q", m.s.Profile.WorkshopContentPath, content)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestFolderSetItemMissing locks the copy when the folder is set but the item
+// isn't downloaded there: no "set folder" offer, no callout, and the row is
+// manual.
+func TestFolderSetItemMissing(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "3453580134",
+		Title: "Right Click To Wear", Description: "Prose.\n"})
+	tm, m := openAdHoc(t, fake, "Mods=\nWorkshopItems=3453580134\nMap=\n",
+		store.Profile{Name: "server.ini", Build: "b42", WorkshopContentPath: t.TempDir()}, NewValidate(), 100, 30)
+	waitForText(t, tm, "isn't downloaded")
+	view := stripANSI(m.View())
+	if strings.Contains(view, "set folder") || strings.Contains(view, "w: read mod.info") || !strings.Contains(view, "manual") {
+		t.Errorf("with a folder set, the row should be manual and offer no folder fix:\n%s", view)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestRemoveConfirmFitsNarrowTerminal locks that the remove question wraps.
+func TestRemoveConfirmFitsNarrowTerminal(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100100",
+		Title: "Cool Mod", Description: "Mod ID: CoolMod\n"})
+	tm, m := openAdHoc(t, fake, "Mods=\\CoolMod;\\Ghost\nWorkshopItems=100100\nMap=\n",
+		store.Profile{Name: "server.ini", Build: "b42"}, NewValidate(), 60, 20)
+	waitForText(t, tm, "↵ remove")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "Remove Ghost")
+	for i, line := range strings.Split(m.View(), "\n") {
+		if w := lipgloss.Width(line); w > 60 {
+			t.Errorf("line %d is %d columns at a 60-column terminal: %q", i, w, stripANSI(line))
+		}
+	}
+	tm.Send(keyRune('n'))
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestWorkshopFolderConfirmsEmptyFolder locks the second chance before keeping
+// a folder that holds none of the installed items.
+func TestWorkshopFolderConfirmsEmptyFolder(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "3453580134",
+		Title: "Right Click To Wear", Description: "Prose.\n"})
+	empty := t.TempDir()
+	tm, m := openB42Model(t, fake, "Mods=\nWorkshopItems=3453580134\nMap=\n", NewWorkshopFolder())
+	waitForText(t, tm, "The folder the server downloads mods into")
+	for _, r := range empty {
+		tm.Send(keyRune(r))
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "None of the 1 installed items are in this folder.")
+	if m.s.Profile.WorkshopContentPath != "" {
+		t.Fatal("saved before the second enter")
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "reading mod.info from")
+	if got, _ := m.s.Store.Profile(m.s.Profile.ID); got.WorkshopContentPath != empty {
+		t.Errorf("stored folder = %q; want %q", got.WorkshopContentPath, empty)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestValidateOffersRewriteFromModInfo locks the fix for an enabled ID the
+// item's mod.info spells differently: the row rewrites it in place (y only),
+// instead of offering to remove a mod that is installed.
+func TestValidateOffersRewriteFromModInfo(t *testing.T) {
+	content := footerlessContent(t, "1299328280", "ToadTraits")
+	_ = os.WriteFile(filepath.Join(content, "1299328280", "mods", "ToadTraits", "42", "mod.info"), []byte("id=1299328280/ToadTraits\n"), 0644)
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "1299328280",
+		Title: "More Traits", Description: "Mod ID: ToadTraits\n"})
+	tm, m := openAdHoc(t, fake, "Mods=A;\\ToadTraits;B\nWorkshopItems=1299328280\nMap=\n",
+		store.Profile{Name: "server.ini", Build: "b42", WorkshopContentPath: content}, NewValidate(), 100, 30)
+	waitForText(t, tm, "should be \\1299328280/ToadTraits")
+	// A and B are "not provided"; move to the ToadTraits rewrite row.
+	for i := 0; i < 3; i++ {
+		if strings.Contains(stripANSI(m.View()), "▸ WARN  Mods= entry \\ToadTraits") {
+			break
+		}
+		tm.Send(keyRune('j'))
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(stripANSI(m.View()), "↵ rewrite") {
+		t.Error("the rewrite row should say what enter does")
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "Rewrite \\ToadTraits as \\1299328280/ToadTraits?")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // enter must not confirm this one
+	time.Sleep(100 * time.Millisecond)
+	if got := m.s.Cfg.ServerMods().Mods; !reflect.DeepEqual(got, []string{"A", `\ToadTraits`, "B"}) {
+		t.Fatalf("enter confirmed the rewrite: %v", got)
+	}
+	tm.Send(keyRune('y'))
+	waitForText(t, tm, "rewrote \\ToadTraits as \\1299328280/ToadTraits")
+	if got, want := m.s.Cfg.ServerMods().Mods, []string{"A", `\1299328280/ToadTraits`, "B"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Mods = %v; want %v (rewritten in place)", got, want)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	waitForText(t, tm, "unsaved changes")
+	tm.Send(keyRune('y'))
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestMissingSavedFolderOffersFix locks that a saved folder that is gone (an
+// unmounted disk) is treated like an unset one: callout, "set folder" and w.
+func TestMissingSavedFolderOffersFix(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "3453580134",
+		Title: "Right Click To Wear", Description: "Prose.\n"})
+	tm, _ := openAdHoc(t, fake, "Mods=\nWorkshopItems=3453580134\nMap=\n",
+		store.Profile{Name: "server.ini", Build: "b42", WorkshopContentPath: filepath.Join(t.TempDir(), "unmounted")}, NewValidate(), 100, 30)
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		return bytes.Contains(b, []byte("content folder set for this server")) && bytes.Contains(b, []byte("↵ set folder"))
+	}, teatest.WithDuration(3*time.Second), teatest.WithCheckInterval(20*time.Millisecond))
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestSpellingNoteOpensFolderScreen locks the fix for a page-only spelling
+// difference: read mod.info (set the folder), never remove the entry.
+func TestSpellingNoteOpensFolderScreen(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "1299328280",
+		Title: "More Traits", Description: "Mod ID: 1299328280/ToadTraits\n"})
+	tm, m := openAdHoc(t, fake, "Mods=ToadTraits\nWorkshopItems=1299328280\nMap=\n",
+		store.Profile{Name: "server.ini", Build: "b41"}, NewValidate(), 100, 30)
+	waitForText(t, tm, "↵ set folder")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "The folder the server downloads mods into")
+	if got := m.s.Cfg.ServerMods().Mods; !reflect.DeepEqual(got, []string{"ToadTraits"}) {
+		t.Errorf("Mods = %v; want the entry untouched", got)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestDetailFitsNarrowTerminal locks that long ID lists wrap on the Detail
+// screen (More Traits with no build set lists eight IDs over three lines).
+func TestDetailFitsNarrowTerminal(t *testing.T) {
+	content := t.TempDir()
+	for _, id := range []string{"ToadTraits", "ToadTraitsDisablePrepared", "ToadTraitsDisableSpec", "ToadTraitsDynamic"} {
+		dir := filepath.Join(content, "1299328280", "mods", id)
+		_ = os.MkdirAll(filepath.Join(dir, "42"), 0755)
+		_ = os.WriteFile(filepath.Join(dir, "mod.info"), []byte("id="+id+"\n"), 0644)
+		_ = os.WriteFile(filepath.Join(dir, "42", "mod.info"), []byte("id=1299328280/"+id+"\n"), 0644)
+	}
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "1299328280",
+		Title: "More Traits", Description: "Mod ID: ToadTraits\n"})
+	tm, m := openAdHoc(t, fake, "Mods=\nWorkshopItems=\nMap=\n",
+		store.Profile{Name: "server.ini", WorkshopContentPath: content}, NewDetail("1299328280"), 60, 24)
+	waitForText(t, tm, "other build")
+	view := m.View()
+	lines := strings.Split(view, "\n")
+	for i, line := range lines {
+		if w := lipgloss.Width(line); w > 60 {
+			t.Errorf("line %d is %d columns at a 60-column terminal: %q", i, w, stripANSI(line))
+		}
+	}
+	// The wrapped ID lines must not push the footer off the screen.
+	if len(lines) > 24 || !strings.Contains(stripANSI(view), "esc: back") {
+		t.Errorf("frame is %d lines at a 24-line terminal (footer shown: %v)", len(lines), strings.Contains(stripANSI(view), "esc: back"))
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestWorkshopFolderKeepsFolderNotCreatedYet locks that a fresh server's
+// folder, which appears only on its first mod download, can be kept after a
+// second enter.
+func TestWorkshopFolderKeepsFolderNotCreatedYet(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "3453580134",
+		Title: "Right Click To Wear", Description: "Prose.\n"})
+	future := filepath.Join(t.TempDir(), "steamapps", "workshop", "content", "108600")
+	tm, m := openB42Model(t, fake, "Mods=\nWorkshopItems=3453580134\nMap=\n", NewWorkshopFolder())
+	waitForText(t, tm, "The folder the server downloads mods into")
+	for _, r := range future {
+		tm.Send(keyRune(r))
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "doesn't exist yet")
+	if m.s.Profile.WorkshopContentPath != "" {
+		t.Fatal("saved before the second enter")
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "Workshop content folder kept")
+	if got, _ := m.s.Store.Profile(m.s.Profile.ID); got.WorkshopContentPath != future {
+		t.Errorf("stored folder = %q; want %q", got.WorkshopContentPath, future)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+}
+
+// TestValidateTwinEntryIsARemoval locks that an entry whose rewrite target is
+// already enabled is offered, confirmed and reported as a removal.
+func TestValidateTwinEntryIsARemoval(t *testing.T) {
+	content := t.TempDir()
+	dir := filepath.Join(content, "100", "mods", "Wallpapers")
+	_ = os.MkdirAll(filepath.Join(dir, "42"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, "mod.info"), []byte("id=Wallpapers\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "42", "mod.info"), []byte("id=WallpapersB42\n"), 0644)
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100",
+		Title: "Wallpapers", Description: "Mod ID: Wallpapers\n"})
+	tm, m := openAdHoc(t, fake, "Mods=\\Wallpapers;\\WallpapersB42\nWorkshopItems=100\nMap=\n",
+		store.Profile{Name: "server.ini", Build: "b42", WorkshopContentPath: content}, NewValidate(), 120, 30)
+	waitForText(t, tm, "↵ remove")
+	if strings.Contains(stripANSI(m.View()), "↵ rewrite") {
+		t.Error("a twin entry is not a rewrite")
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "Remove \\Wallpapers from Mods=?")
+	tm.Send(keyRune('y'))
+	waitForText(t, tm, "WallpapersB42 is already enabled")
+	if got := m.s.Cfg.ServerMods().Mods; !reflect.DeepEqual(got, []string{`\WallpapersB42`}) {
+		t.Errorf("Mods = %v; want only \\WallpapersB42", got)
+	}
+}
+
+// TestWorkshopFolderRejectsFile locks that a file is never kept as the
+// folder, not even after a second enter.
+func TestWorkshopFolderRejectsFile(t *testing.T) {
+	fake := steamtest.New(steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "3453580134",
+		Title: "Right Click To Wear", Description: "Prose.\n"})
+	file := filepath.Join(t.TempDir(), "servertest.ini")
+	_ = os.WriteFile(file, []byte("Mods=\n"), 0644)
+	tm, m := openB42Model(t, fake, "Mods=\nWorkshopItems=3453580134\nMap=\n", NewWorkshopFolder())
+	waitForText(t, tm, "The folder the server downloads mods into")
+	for _, r := range file {
+		tm.Send(keyRune(r))
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitForText(t, tm, "That's a file, not a folder.")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	time.Sleep(150 * time.Millisecond)
+	if got, _ := m.s.Store.Profile(m.s.Profile.ID); got.WorkshopContentPath != "" {
+		t.Errorf("stored folder = %q; want nothing saved", got.WorkshopContentPath)
+	}
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
 }
