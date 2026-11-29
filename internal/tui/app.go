@@ -322,10 +322,13 @@ func (m *model) renderFooter() string {
 	// Toast line (reserved so the layout doesn't jump).
 	toast := " "
 	if m.toast != "" {
+		// Leave room for the pill's padding and margin so a long toast (a
+		// Workshop ID plus two mod IDs, say) never widens the frame.
+		text := fitLine(max(1, m.s.Width-6), m.toast)
 		if m.toastErr {
-			toast = th.ToastErr.Render("✗ " + m.toast)
+			toast = th.ToastErr.Render("✗ " + text)
 		} else {
-			toast = th.ToastOK.Render("✓ " + m.toast)
+			toast = th.ToastOK.Render("✓ " + text)
 		}
 	}
 	hint := "? help · ctrl+s save · esc back · ctrl+c quit"

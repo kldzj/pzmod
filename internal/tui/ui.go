@@ -19,6 +19,20 @@ var ansiPattern = regexp.MustCompile("\x1b\\[[0-9;]*m")
 // reset would clear it for the remainder of the line.
 func stripANSI(s string) string { return ansiPattern.ReplaceAllString(s, "") }
 
+// fitLine returns the first of candidates (plain text, longest first) that fits
+// in width columns, or the last one truncated with an ellipsis if none does.
+func fitLine(width int, candidates ...string) string {
+	for _, c := range candidates {
+		if runewidth.StringWidth(c) <= width {
+			return c
+		}
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	return runewidth.Truncate(candidates[len(candidates)-1], max(1, width), "…")
+}
+
 // renderRow draws a single full-width list row: an optional (already-styled)
 // prefix, a left label (truncated to fit), and right-aligned meta. When selected
 // the whole row gets the selection background.

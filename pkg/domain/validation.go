@@ -38,6 +38,7 @@ const (
 	CodeLoadOrder         = "load-order"
 	CodeBuildCompat       = "build-compat"
 	CodeModIDClash        = "mod-id-clash"
+	CodePinnedModRef      = "pinned-mod-ref"
 )
 
 // Finding is one validation result.

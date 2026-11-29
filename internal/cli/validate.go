@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 
 	"github.com/kldzj/pzmod/pkg/domain"
 	"github.com/kldzj/pzmod/pkg/store"
@@ -69,6 +71,12 @@ func newValidateCmd(st *store.Store) *cobra.Command {
 				report.Count(domain.SeverityError),
 				report.Count(domain.SeverityWarning),
 				report.Count(domain.SeverityInfo))
+			for _, f := range findings {
+				if f.Code == domain.CodePinnedModRef {
+					cmd.Println("hint: run `" + unpinHint(cmd, t) + "` to rewrite the pinned Mods= entries")
+					break
+				}
+			}
 
 			if report.HasErrors() {
 				return fmt.Errorf("validation failed with %d error(s)", report.Count(domain.SeverityError))
@@ -78,4 +86,37 @@ func newValidateCmd(st *store.Store) *cobra.Command {
 	}
 	addTargetFlags(cmd)
 	return cmd
+}
+
+// unpinHint is the `mods unpin` command line for the same target validate ran
+// against, so running it as printed never hits the default profile instead.
+func unpinHint(cmd *cobra.Command, t target) string {
+	hint := "pzmod mods unpin"
+	if t.adHoc {
+		return hint + " --file " + shellArg(t.iniPath())
+	}
+	if p, _ := cmd.Flags().GetString("profile"); p != "" {
+		return hint + " --profile " + shellArg(p)
+	}
+	return hint
+}
+
+// shellArg quotes s so the printed command can be pasted into the user's shell
+// as is: single quotes for a POSIX shell, double quotes on Windows (cmd.exe
+// takes single quotes literally; PowerShell accepts both). s is left bare when
+// it holds only characters that never need quoting there.
+func shellArg(s string) string { return shellArgFor(runtime.GOOS, s) }
+
+func shellArgFor(goos, s string) string {
+	const safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:@%+=-"
+	if goos == "windows" {
+		if s != "" && strings.Trim(s, safe+`\`) == "" {
+			return s
+		}
+		return `"` + s + `"` // Windows paths cannot contain a double quote
+	}
+	if s != "" && strings.Trim(s, safe) == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

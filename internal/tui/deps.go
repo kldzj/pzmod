@@ -7,7 +7,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/dustin/go-humanize"
-	"github.com/kldzj/pzmod/pkg/build"
 	"github.com/kldzj/pzmod/pkg/domain"
 	"github.com/kldzj/pzmod/internal/openurl"
 	"github.com/kldzj/pzmod/pkg/service"
@@ -23,6 +22,7 @@ type deps struct {
 	plan    service.ResolvePlan
 	rows    []depRow
 	cursor  int
+	repairs []string // planned mod IDs whose only Mods= entries are pinned (they never load)
 }
 
 // depRow is a single selectable row in the deps list.
@@ -70,7 +70,24 @@ func (d *deps) footerLines() int {
 	if len(d.plan.Cycles) > 0 {
 		n++
 	}
+	if len(d.repairs) > 0 {
+		n++
+	}
 	return n
+}
+
+// pinnedRepairs returns the planned mod IDs that the config already lists: the
+// resolver plans those only because they have pinned entries, which never
+// load. They need no new item, so they have no row; applying rewrites or drops
+// their pins.
+func pinnedRepairs(sm domain.ServerMods, planned []string) []string {
+	var out []string
+	for _, id := range planned {
+		if sm.HasMod(id) { // planned IDs exclude every mod that loads cleanly
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (d *deps) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
@@ -88,6 +105,7 @@ func (d *deps) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 		d.loading = false
 		d.plan = msg.plan
 		d.buildRows()
+		d.repairs = pinnedRepairs(s.Cfg.ServerMods(), d.plan.AddMods)
 		return d, nil
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -158,7 +176,8 @@ func (d *deps) buildRows() {
 }
 
 func (d *deps) apply(s *Session) tea.Cmd {
-	sm := s.Cfg.ServerMods()
+	before := s.Cfg.ServerMods()
+	sm := before
 	n := 0
 	for _, r := range d.rows {
 		if !r.selected {
@@ -167,17 +186,25 @@ func (d *deps) apply(s *Session) tea.Cmd {
 		item := d.plan.Items[r.id]
 		sm = sm.AddItem(r.id)
 		parsed := item.Parse()
-		explicit := s.Build() == build.B42
+		explicit := s.ExplicitTokens()
 		for _, m := range parsed.Mods {
-			sm = sm.AddMod(domain.FormatModRef(r.id, m, explicit))
+			sm = sm.AddMod(domain.ModToken(m, explicit))
 		}
 		for _, mp := range parsed.Maps {
 			sm = sm.AddMap(mp)
 		}
 		n++
 	}
+	explicit := s.ExplicitTokens()
+	for _, id := range pinnedRepairs(sm, d.plan.AddMods) {
+		sm = sm.AddMod(domain.ModToken(id, explicit))
+	}
 	s.Cfg.ApplyServerMods(sm)
-	return tea.Batch(Toast(fmt.Sprintf("added %d item(s) (unsaved)", n)), Pop())
+	toast := addedToast(fmt.Sprintf("%d item(s)", n), before, sm)
+	if n == 0 {
+		toast = fixedToast(before, sm)
+	}
+	return tea.Batch(Toast(toast), Pop())
 }
 
 func (d *deps) View(s *Session) string {
@@ -188,6 +215,13 @@ func (d *deps) View(s *Session) string {
 
 	var b strings.Builder
 	if len(d.rows) == 0 && len(d.plan.Missing) == 0 {
+		if len(d.repairs) > 0 {
+			b.WriteString(th.OK.Render("nothing new to add") + "\n")
+			b.WriteString(th.Warn.Render(plural(len(d.repairs), "pinned Mods= entry", "pinned Mods= entries")+
+				" will be fixed") + "\n\n")
+			b.WriteString(th.Muted.Render("a/enter: fix   esc: back"))
+			return pad(b.String())
+		}
 		b.WriteString(th.OK.Render("nothing to add - dependencies already satisfied") + "\n")
 		b.WriteString(th.Muted.Render("esc: back"))
 		return pad(b.String())
@@ -238,6 +272,9 @@ func (d *deps) View(s *Session) string {
 	}
 	if len(d.plan.Cycles) > 0 {
 		b.WriteString(th.Warn.Render(fmt.Sprintf("%d dependency cycle(s) detected", len(d.plan.Cycles))) + "\n")
+	}
+	if n := len(d.repairs); n > 0 {
+		b.WriteString(th.Warn.Render("also fixes "+plural(n, "pinned Mods= entry", "pinned Mods= entries")) + "\n")
 	}
 	hint := "space: toggle   a/enter: apply   o: open   esc: back"
 	if len(d.plan.Missing) > 0 {

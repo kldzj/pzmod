@@ -29,7 +29,7 @@ server, and keeps timestamped backups, all while preserving your
 - **Dry-run validation**: catch missing deps, unknown mod IDs, delisted items, and bad map order before launch
 - **Backups & rollback**: every save snapshots the config; restore in one step
 - **Multiple server profiles**: manage several configs from one place
-- **Build 41 / Build 42 awareness**: per-profile build with compatibility hints
+- **Build 41 / Build 42 awareness**: per-profile build, compatibility hints, and `Mods=` entries written the way each build loads them
 - **Byte-exact config edits**: comments, ordering, and line endings are preserved
 
 ## Demo
@@ -104,6 +104,7 @@ pzmod search hydrocraft
 pzmod mods add 2392709985 --resolve-deps
 pzmod mods show 2392709985 # print resolved details without adding
 pzmod mods add 2392709985 --dry-run # preview what would be added, write nothing
+pzmod mods unpin            # rewrite workshop\id entries, which Build 42.20 cannot load
 pzmod validate              # exits non-zero on errors (CI-friendly)
 pzmod doctor # one-shot health check (key, config, build, validation)
 pzmod backup list
@@ -145,6 +146,18 @@ known config keys.
 pzmod is free and open source. If it saves you time running your server,
 please consider [**sponsoring its development on GitHub**](https://github.com/sponsors/kldzj).
 It directly funds new features and maintenance. ♥
+
+## Build 42 mod entries
+
+Since Build 42.20 the server removes every backslash from `Mods=` before it
+loads anything. An entry pinned to a Workshop ID, like `2392709985\tsarslib`,
+is read as `2392709985tsarslib` and never loads. pzmod 3.0 and 3.1 wrote that
+form on Build 42 profiles. pzmod now writes `\tsarslib` for Build 42 (the form
+servers expected before 42.20, and still load), plain `tsarslib` for Build 41 or
+when no build is set, and `pzmod validate` reports any pinned entry as an error.
+
+To fix an existing config, run `pzmod mods unpin` (it takes a backup first and
+keeps your load order), or press `F` on the Validate screen of the terminal app.
 
 ## Upgrading from v2
 

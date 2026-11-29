@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kldzj/pzmod/pkg/build"
 	"github.com/kldzj/pzmod/pkg/domain"
 	"github.com/kldzj/pzmod/pkg/steam"
 )
@@ -72,8 +71,9 @@ func (a *addSheet) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 }
 
 func (a *addSheet) apply(s *Session) tea.Cmd {
-	sm := s.Cfg.ServerMods().AddItem(a.id)
-	explicit := s.Build() == build.B42
+	before := s.Cfg.ServerMods()
+	sm := before.AddItem(a.id)
+	explicit := s.ExplicitTokens()
 	for _, r := range a.rows {
 		if !r.on {
 			continue
@@ -81,11 +81,12 @@ func (a *addSheet) apply(s *Session) tea.Cmd {
 		if r.isMap {
 			sm = sm.AddMap(r.value)
 		} else {
-			sm = sm.AddMod(domain.FormatModRef(a.id, r.value, explicit))
+			sm = sm.AddMod(domain.ModToken(r.value, explicit))
 		}
 	}
 	s.Cfg.ApplyServerMods(sm)
-	return tea.Batch(Pop(), func() tea.Msg { return modsChangedMsg{toast: "added " + a.title + " (unsaved)"} })
+	toast := addedToast(a.title, before, sm)
+	return tea.Batch(Pop(), func() tea.Msg { return modsChangedMsg{toast: toast} })
 }
 
 func (a *addSheet) View(s *Session) string {

@@ -87,6 +87,9 @@ func deltaLine(th Theme, label string, d domain.Delta) string {
 	if d.Removed > 0 {
 		parts = append(parts, th.Error.Render(fmt.Sprintf("-%d", d.Removed)))
 	}
+	if d.Rewritten > 0 {
+		parts = append(parts, th.Warn.Render(fmt.Sprintf("%d rewritten", d.Rewritten)))
+	}
 	if d.Reordered {
 		parts = append(parts, th.Warn.Render("reordered"))
 	}

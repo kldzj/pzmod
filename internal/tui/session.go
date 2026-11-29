@@ -75,6 +75,10 @@ func (s *Session) Build() build.Build {
 	return build.Parse(s.Profile.Build)
 }
 
+// ExplicitTokens reports whether new Mods= entries are written in the Build 42
+// form ("\id"); see build.Build.ExplicitTokens.
+func (s *Session) ExplicitTokens() bool { return s.Build().ExplicitTokens() }
+
 // Dirty reports whether the open config has unsaved changes.
 func (s *Session) Dirty() bool {
 	return s.Cfg != nil && s.Cfg.HasUnsavedChanges()

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kldzj/pzmod/pkg/build"
 	"github.com/kldzj/pzmod/pkg/domain"
 )
 
@@ -107,10 +106,6 @@ func (d *dashboard) View(s *Session) string {
 	var b strings.Builder
 	b.WriteString(logoCompact(th) + "\n\n")
 
-	if s.Build() == build.B42 {
-		b.WriteString(th.Badge.Render("BUILD 42") + " " +
-			th.Muted.Render("multiplayer still disables mods as of now") + "\n\n")
-	}
 	if s.Cfg != nil {
 		sm := s.Cfg.ServerMods()
 		b.WriteString(th.Subtitle.Render(s.Cfg.Name()))
@@ -118,7 +113,12 @@ func (d *dashboard) View(s *Session) string {
 		b.WriteString(th.Muted.Render(fmt.Sprintf("%d mods · %d items · build %s",
 			len(sm.Mods), len(sm.WorkshopItems), s.Build().Label())))
 		b.WriteString("\n")
-		b.WriteString(validationSummary(s) + "\n\n")
+		b.WriteString(validationSummary(s) + "\n")
+		// A purely local check, so it shows even before (or without) validation.
+		if n := len(sm.PinnedMods()); n > 0 {
+			b.WriteString(th.Warn.Render(pinnedCallout(n, s.ContentWidth(), s.Build(), "v: fix")) + "\n")
+		}
+		b.WriteString("\n")
 	}
 	b.WriteString(d.menu.View(th, s.ContentWidth()))
 	return pad(b.String())
