@@ -116,3 +116,39 @@ func TestParseScopesToOwnWorkshopID(t *testing.T) {
 		})
 	}
 }
+
+// TestParseNormalizesDeclaredModIDs locks that a Workshop page declaring its
+// mod ID in Mods= form ("\X", or pinned "100100\X") yields the logical ID X.
+// The raw value used to flow straight into the token writer, producing
+// "\100100\X" (which the game reads as "100100X") and false "unused mod ID"
+// findings, since every comparison downstream is on the logical ID.
+func TestParseNormalizesDeclaredModIDs(t *testing.T) {
+	item := WorkshopItem{
+		PublishedFileID: "100100",
+		Description: "Workshop ID: 100100\n" +
+			"Mod ID: \\CoolMod\n" +
+			"Mod ID: 100100\\CoolAddon\n" +
+			"Mod ID: \\\\CoolExtras\n" +
+			"Mod ID: CoolMod\n" + // same logical ID as "\CoolMod": listed once
+			"Mod ID: 100100\\\n", // no ID after the backslash: dropped
+	}
+	got := item.Parse()
+	if want := []string{"CoolMod", "CoolAddon", "CoolExtras"}; !reflect.DeepEqual(got.Mods, want) {
+		t.Errorf("Parse().Mods = %q; want %q", got.Mods, want)
+	}
+}
+
+// TestParseSplitsMultiIDLines locks that one footer line listing several mod
+// IDs keeps all of them. Normalizing the whole value to "the text after the
+// last backslash" would keep only the last one.
+func TestParseSplitsMultiIDLines(t *testing.T) {
+	item := WorkshopItem{
+		PublishedFileID: "100100",
+		Description: "Mod ID: \\A;\\B\n" +
+			"Mod ID: C, D\n" +
+			"Mod ID: 100100\\E ; 100100\\F\n",
+	}
+	if got, want := item.Parse().Mods, []string{"A", "B", "C", "D", "E", "F"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Parse().Mods = %q; want %q", got, want)
+	}
+}

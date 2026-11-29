@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kldzj/pzmod/pkg/build"
 	"github.com/kldzj/pzmod/pkg/domain"
 )
 
@@ -41,12 +40,33 @@ func quickAdd(s *Session, id string, replaceTop bool) tea.Cmd {
 			return show(NewAddSheet(it))
 		}
 		// Single mod, no maps: add directly.
-		sm := s.Cfg.ServerMods().AddItem(it.PublishedFileID)
-		explicit := s.Build() == build.B42
+		before := s.Cfg.ServerMods()
+		sm := before.AddItem(it.PublishedFileID)
+		explicit := s.ExplicitTokens()
 		for _, m := range parsed.Mods {
-			sm = sm.AddMod(domain.FormatModRef(it.PublishedFileID, m, explicit))
+			sm = sm.AddMod(domain.ModToken(m, explicit))
 		}
 		s.Cfg.ApplyServerMods(sm)
-		return modsChangedMsg{toast: "added " + itemTitle(&it) + " (unsaved)"}
+		return modsChangedMsg{toast: addedToast(itemTitle(&it), before, sm)}
 	})
+}
+
+// fixedToast is the toast when an apply only repaired pinned entries.
+func fixedToast(before, after domain.ServerMods) string {
+	n := len(before.PinnedMods()) - len(after.PinnedMods())
+	if n <= 0 {
+		return "nothing to add"
+	}
+	return "fixed " + plural(n, "pinned entry", "pinned entries") + " (unsaved)"
+}
+
+// addedToast is the toast for an add. AddMod also rewrites a mod whose only
+// entries are pinned (they never load), so the toast says when that happened
+// instead of leaving it to the save diff.
+func addedToast(what string, before, after domain.ServerMods) string {
+	msg := "added " + what
+	if n := len(before.PinnedMods()) - len(after.PinnedMods()); n > 0 {
+		msg += ", fixed " + plural(n, "pinned entry", "pinned entries")
+	}
+	return msg + " (unsaved)"
 }

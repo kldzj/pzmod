@@ -32,16 +32,22 @@ func (s *Services) SuggestLoadOrder(ctx context.Context, sm domain.ServerMods, p
 	// Map logical mod IDs to the raw token that carries them, so edges/framework
 	// are expressed in raw tokens (what TopoOrder reorders) while matching uses
 	// the logical ID.
+	// A pinned entry never loads, so an ID is represented by its first entry
+	// that does, falling back to its first entry only when all are pinned.
 	present := map[string]bool{}   // mod IDs present
-	idToRaw := map[string]string{} // mod ID -> raw token (first occurrence)
+	idToRaw := map[string]string{} // mod ID -> raw token that represents it
+	loads := map[string]bool{}     // idToRaw[id] is an entry that loads
 	for _, raw := range sm.Mods {
-		id := domain.ParseModRef(raw).ID
-		if id == "" {
+		r := domain.ParseModRef(raw)
+		if r.ID == "" {
 			continue
 		}
-		if _, ok := idToRaw[id]; !ok {
-			idToRaw[id] = raw
-			present[id] = true
+		if _, ok := idToRaw[r.ID]; !ok || (!loads[r.ID] && !r.Pinned()) {
+			idToRaw[r.ID] = raw
+			loads[r.ID] = !r.Pinned()
+			// A mod whose entries are all pinned takes part in no edge: moving
+			// an entry that never loads would be a suggestion with no effect.
+			present[r.ID] = loads[r.ID]
 		}
 	}
 	providerMods := map[string][]string{}        // itemID -> mod IDs it provides
@@ -91,8 +97,8 @@ func (s *Services) SuggestLoadOrder(ctx context.Context, sm domain.ServerMods, p
 
 	framework := map[string]bool{} // keyed by RAW token (TopoOrder iterates raw tokens)
 	for _, raw := range sm.Mods {
-		id := domain.ParseModRef(raw).ID
-		if isFramework(id, modToItem[id]) {
+		r := domain.ParseModRef(raw)
+		if !r.Pinned() && isFramework(r.ID, modToItem[r.ID]) { // pins never load, so never lead
 			framework[raw] = true
 		}
 	}

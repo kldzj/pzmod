@@ -44,6 +44,9 @@ type WorkshopItem struct {
 }
 
 // ParsedItem holds the mod IDs and map folders scraped from a mod's description.
+// Mods are logical mod IDs: when a page writes one in Mods= form ("\X" or a
+// pinned "100100\X") only the ID is kept, since pzmod renders the entry itself
+// (domain.ModToken).
 type ParsedItem struct {
 	Mods []string
 	Maps []string
@@ -101,9 +104,12 @@ func (w *WorkshopItem) Parse() *ParsedItem {
 	var mods, maps []string
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
-		if v, ok := fieldValue(line, "Mod ID:", "ModID:"); ok {
-			if keep(i) {
-				mods = append(mods, v)
+		if v, ok := fieldValue(line, "Mod ID:", "ModID:"); ok && keep(i) {
+			// One line may list several IDs, separated the way Mods= is.
+			for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ';' || r == ',' }) {
+				if id := domain.ModID(part); id != "" {
+					mods = append(mods, id)
+				}
 			}
 		} else if v, ok := fieldValue(line, "Map Folder:"); ok {
 			if keep(i) {

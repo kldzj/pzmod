@@ -151,10 +151,11 @@ func TestLoadOrderFilterTypesReorderChars(t *testing.T) {
 func TestLoadOrderB42DisplayAndFilter(t *testing.T) {
 	tm, _ := openedModelAt(t, steamtest.New(),
 		"Mods=\\tsarslib;2392709985\\Containers\nWorkshopItems=\nMap=\n", NewLoadOrder())
-	// The clean mod ID is shown (not the raw "\tsarslib"); the pin is visible.
-	// Both assertions are in one WaitFor because tm.Output() is a consuming stream.
+	// The clean mod ID is shown (not the raw "\tsarslib"); the pinned entry is
+	// flagged as broken, since Build 42.20 cannot load it. Both assertions are in
+	// one WaitFor because tm.Output() is a consuming stream.
 	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
-		return bytes.Contains(b, []byte("tsarslib")) && bytes.Contains(b, []byte("pinned 2392709985"))
+		return bytes.Contains(b, []byte("tsarslib")) && bytes.Contains(b, []byte("pinned · won't load"))
 	}, teatest.WithDuration(3*time.Second), teatest.WithCheckInterval(20*time.Millisecond))
 
 	// Filtering by the logical mod ID (no backslash) matches.

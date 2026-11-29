@@ -43,6 +43,21 @@ func newDoctorCmd(st *store.Store) *cobra.Command {
 				Detail: fmt.Sprintf("%s: %d mod(s), %d item(s), %d map(s)", t.iniPath(), len(sm.Mods), len(sm.WorkshopItems), len(sm.Maps)),
 			})
 
+			if pinned := sm.PinnedMods(); len(pinned) > 0 {
+				why := "won't load on Build 42.20+"
+				if t.build() == build.B41 {
+					why = "Build 41 uses plain mod IDs"
+				}
+				checks = append(checks, doctorCheckJSON{
+					Name:   "mod-entries",
+					Status: "error",
+					Detail: fmt.Sprintf("%s pinned to a Workshop ID (%s); run `%s`",
+						count(len(pinned), "Mods= entry is", "Mods= entries are"), why, unpinHint(cmd, t)),
+				})
+			} else {
+				checks = append(checks, doctorCheckJSON{Name: "mod-entries", Status: "ok", Detail: "no pinned Mods= entries"})
+			}
+
 			b := t.build()
 			if b == build.Unknown {
 				checks = append(checks, doctorCheckJSON{Name: "build", Status: "warn", Detail: "no build declared (b41/b42); compatibility checks limited"})

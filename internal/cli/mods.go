@@ -19,7 +19,7 @@ func newModsCmd(st *store.Store) *cobra.Command {
 		Use:   "mods",
 		Short: "List, add, and remove mods",
 	}
-	cmd.AddCommand(newModsListCmd(st), newModsAddCmd(st), newModsRemoveCmd(st), newModsShowCmd(st))
+	cmd.AddCommand(newModsListCmd(st), newModsAddCmd(st), newModsRemoveCmd(st), newModsUnpinCmd(st), newModsShowCmd(st))
 	return cmd
 }
 
@@ -43,11 +43,20 @@ func newModsListCmd(st *store.Store) *cobra.Command {
 					Mods:          orEmpty(sm.Mods),
 					WorkshopItems: orEmpty(sm.WorkshopItems),
 					Maps:          orEmpty(sm.Maps),
+					Pinned:        orEmpty(sm.PinnedMods()),
 				})
 			}
 			cmd.Printf("%s (%d)\n", styleInfo.Render("Mods"), len(sm.Mods))
 			for i, m := range sm.Mods {
-				cmd.Printf("  %2d. %s\n", i+1, m)
+				mark := ""
+				if domain.ParseModRef(m).Pinned() {
+					label := "pinned, won't load"
+					if t.build() == build.B41 {
+						label = "pinned to a Workshop ID"
+					}
+					mark = "  " + styleWarn.Render(label)
+				}
+				cmd.Printf("  %2d. %s%s\n", i+1, m, mark)
 			}
 			cmd.Printf("%s (%d)\n", styleInfo.Render("WorkshopItems"), len(sm.WorkshopItems))
 			for _, id := range sm.WorkshopItems {
@@ -55,6 +64,13 @@ func newModsListCmd(st *store.Store) *cobra.Command {
 			}
 			if len(sm.Maps) > 0 {
 				cmd.Printf("%s: %s\n", styleInfo.Render("Map"), strings.Join(sm.Maps, "; "))
+			}
+			if n := len(sm.PinnedMods()); n > 0 {
+				what := "the pinned entry"
+				if n > 1 {
+					what = fmt.Sprintf("the %d pinned entries", n)
+				}
+				cmd.Printf("hint: run `%s` to rewrite %s\n", unpinHint(cmd, t), what)
 			}
 			return nil
 		},
@@ -93,16 +109,16 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				projected = plan.Apply(sm, t.build() == build.B42)
+				projected = plan.Apply(sm, t.build().ExplicitTokens())
 				if asJSON {
 					rj := newResolveJSON(plan)
 					rj.DryRun = dryRun
 					result = rj
 				} else {
-					printPlan(cmd, plan)
+					printPlan(cmd, plan, sm)
 				}
 			} else {
-				updated, missing, added, err := shallowAdd(cmd.Context(), svc, sm, args, t.build() == build.B42)
+				updated, missing, added, err := shallowAdd(cmd.Context(), svc, sm, args, t.build().ExplicitTokens())
 				if err != nil {
 					return err
 				}
@@ -123,6 +139,26 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 						cmd.Println(styleWarn.Render("could not fetch:"), strings.Join(missing, ", "))
 					}
 				}
+			}
+
+			// Adding a mod whose only entries are pinned rewrites them in place
+			// (domain.ServerMods.AddMod); say so rather than leave it to a diff.
+			repaired := orEmpty(removedFrom(sm.PinnedMods(), projected.PinnedMods()))
+			switch r := result.(type) {
+			case resolveJSON:
+				r.Repaired = repaired
+				r.AddMods = orEmpty(newModsOnly(r.AddMods, sm)) // repairs are listed once, under repaired
+				result = r
+			case shallowAddJSON:
+				r.Repaired = repaired
+				result = r
+			}
+			if n := len(repaired); n > 0 && !asJSON {
+				verb := "fixed"
+				if dryRun {
+					verb = "would fix"
+				}
+				cmd.Printf("%s %s\n", verb, count(n, "pinned Mods= entry", "pinned Mods= entries"))
 			}
 
 			if dryRun {
@@ -212,6 +248,110 @@ func newModsRemoveCmd(st *store.Store) *cobra.Command {
 	return cmd
 }
 
+func newModsUnpinCmd(st *store.Store) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "unpin",
+		Short: "Rewrite workshop-pinned Mods= entries (workshop\\id), which Build 42.20 cannot load",
+		Long: "Build 42.20 and later remove every backslash from Mods= before loading, so an entry\n" +
+			"pinned to a Workshop ID (100100\\CoolMod, as older pzmod versions wrote it) is read as\n" +
+			"100100CoolMod and never loads. unpin rewrites each one to \\CoolMod on a Build 42 profile\n" +
+			"(plain CoolMod on Build 41 or when no build is set), keeping its place in the load order,\n" +
+			"and drops it when another entry already enables the mod. A backup is taken first unless\n" +
+			"--no-backup is set.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			t, err := resolveTarget(cmd, st)
+			if err != nil {
+				return err
+			}
+			cfg, err := t.config()
+			if err != nil {
+				return err
+			}
+			after, changes := cfg.ServerMods().UnpinMods(t.build().ExplicitTokens())
+			dryRun, _ := cmd.Flags().GetBool("dry-run")
+
+			if len(changes) > 0 && !dryRun {
+				cfg.ApplyServerMods(after)
+				if noBackup, _ := cmd.Flags().GetBool("no-backup"); !noBackup {
+					if _, err := t.services(st).SnapshotProfile(t.profile, "before mods unpin", "auto"); err != nil {
+						return err
+					}
+				}
+				if err := cfg.Save(); err != nil {
+					return err
+				}
+			}
+
+			if jsonEnabled(cmd) {
+				out := unpinJSON{Changes: make([]tokenChangeJSON, 0, len(changes)), DryRun: dryRun}
+				for _, c := range changes {
+					out.Changes = append(out.Changes, tokenChangeJSON{From: c.From, To: c.To})
+				}
+				return emitJSON(cmd, out)
+			}
+			if len(changes) == 0 {
+				cmd.Println(styleOK.Render("OK") + " no pinned entries")
+				return nil
+			}
+			sm := cfg.ServerMods()
+			rewrote, dropped := 0, 0
+			for _, c := range changes {
+				switch {
+				case c.To != "":
+					rewrote++
+					note := ""
+					if ws := domain.ParseModRef(c.From).Workshop; !sm.HasItem(ws) {
+						note = styleMuted.Render(" (Workshop item " + ws + " is not installed)")
+					}
+					cmd.Printf("%s -> %s%s\n", c.From, c.To, note)
+				case dryRun:
+					dropped++
+					cmd.Printf("%s would be dropped (%s is already enabled)\n", c.From, domain.ModID(c.From))
+				default:
+					dropped++
+					cmd.Printf("%s dropped (%s is already enabled)\n", c.From, domain.ModID(c.From))
+				}
+			}
+			if dryRun {
+				cmd.Printf("would %s (dry run, nothing written)\n", unpinSummary(rewrote, dropped, "rewrite", "drop"))
+				return nil
+			}
+			saved := "saved (backup taken)"
+			if noBackup, _ := cmd.Flags().GetBool("no-backup"); noBackup {
+				saved = "saved (no backup)"
+			}
+			cmd.Printf("%s · %s\n", unpinSummary(rewrote, dropped, "rewrote", "dropped"), saved)
+			return nil
+		},
+	}
+	cmd.Flags().Bool("no-backup", false, "do not snapshot before saving")
+	cmd.Flags().Bool("dry-run", false, "show what would be rewritten without writing")
+	addTargetFlags(cmd)
+	return cmd
+}
+
+// unpinSummary renders "rewrote 2 entries and dropped 1 duplicate" from the
+// counts, leaving out a zero part.
+func unpinSummary(rewrote, dropped int, rewriteVerb, dropVerb string) string {
+	var parts []string
+	if rewrote > 0 {
+		parts = append(parts, rewriteVerb+" "+count(rewrote, "entry", "entries"))
+	}
+	if dropped > 0 {
+		parts = append(parts, dropVerb+" "+count(dropped, "duplicate", "duplicates"))
+	}
+	return strings.Join(parts, " and ")
+}
+
+// count renders "1 entry" / "2 entries".
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
 func shallowAdd(ctx context.Context, svc *service.Services, sm domain.ServerMods, ids []string, explicit bool) (domain.ServerMods, []string, []steam.WorkshopItem, error) {
 	items, missing, err := svc.Details(ctx, ids)
 	if err != nil {
@@ -242,7 +382,7 @@ func shallowAdd(ctx context.Context, svc *service.Services, sm domain.ServerMods
 		sm = sm.AddItem(it.PublishedFileID)
 		parsed := it.Parse()
 		for _, mod := range parsed.Mods {
-			sm = sm.AddMod(domain.FormatModRef(it.PublishedFileID, mod, explicit))
+			sm = sm.AddMod(domain.ModToken(mod, explicit))
 		}
 		for _, mp := range parsed.Maps {
 			sm = sm.AddMap(mp)
@@ -251,9 +391,25 @@ func shallowAdd(ctx context.Context, svc *service.Services, sm domain.ServerMods
 	return sm, missing, content, nil
 }
 
-func printPlan(cmd *cobra.Command, plan service.ResolvePlan) {
+// newModsOnly drops the planned mods that sm already lists. The resolver plans
+// those only because their entries are pinned (they never load), so applying
+// the plan rewrites them rather than adding anything.
+func newModsOnly(planned []string, sm domain.ServerMods) []string {
+	var out []string
+	for _, m := range planned {
+		if !sm.HasMod(m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// printPlan prints a resolution plan against the config sm. Planned mods that
+// sm already lists (only as pinned entries, which never load) are rewrites,
+// reported separately, so they are not counted as new here.
+func printPlan(cmd *cobra.Command, plan service.ResolvePlan, sm domain.ServerMods) {
 	cmd.Printf("resolved: +%d items, +%d mods, +%d maps\n",
-		len(plan.AddWorkshopItems), len(plan.AddMods), len(plan.AddMaps))
+		len(plan.AddWorkshopItems), len(newModsOnly(plan.AddMods, sm)), len(plan.AddMaps))
 	if len(plan.Missing) > 0 {
 		cmd.Println(styleWarn.Render("missing:"), strings.Join(plan.Missing, ", "))
 	}

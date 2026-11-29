@@ -5,6 +5,7 @@ package serverconfig
 
 import (
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/kldzj/pzmod/pkg/domain"
@@ -114,10 +115,20 @@ func (c *Config) ServerMods() domain.ServerMods {
 }
 
 // ApplyServerMods writes the three lists back to the document.
+//
+// Only lists that actually change are written, so an edit to one list leaves
+// the others byte-for-byte as they were (separators, spacing, comments) and
+// never adds a key the file did not have.
 func (c *Config) ApplyServerMods(m domain.ServerMods) {
-	c.SetMods(m.Mods)
-	c.SetWorkshopItems(m.WorkshopItems)
-	c.SetMaps(m.Maps)
+	if !slices.Equal(domain.Dedupe(m.Mods), c.Mods()) { // compared the way Mods() reads them
+		c.SetMods(m.Mods)
+	}
+	if !slices.Equal(domain.Dedupe(m.WorkshopItems), c.WorkshopItems()) {
+		c.SetWorkshopItems(m.WorkshopItems)
+	}
+	if !slices.Equal(domain.Dedupe(m.Maps), c.Maps()) {
+		c.SetMaps(m.Maps)
+	}
 }
 
 // --- Server info -------------------------------------------------------------
@@ -202,7 +213,7 @@ func (s Summary) Empty() bool {
 // Summarize compares the managed lists and scalar fields of old vs new.
 func Summarize(old, new *Config) Summary {
 	s := Summary{
-		Mods:          domain.ListDelta(old.Mods(), new.Mods()),
+		Mods:          domain.ModsDelta(old.Mods(), new.Mods()),
 		WorkshopItems: domain.ListDelta(old.WorkshopItems(), new.WorkshopItems()),
 		Maps:          domain.ListDelta(old.Maps(), new.Maps()),
 	}

@@ -15,6 +15,7 @@ type modsListJSON struct {
 	Mods          []string `json:"mods"`
 	WorkshopItems []string `json:"workshopItems"`
 	Maps          []string `json:"maps"`
+	Pinned        []string `json:"pinned"` // Mods= entries pinned to a Workshop ID, which never load
 }
 
 // getJSON is the shape of `get <key> --json`.
@@ -89,6 +90,7 @@ type resolveJSON struct {
 	Missing          []string       `json:"missing"`
 	MultiMod         []multiModJSON `json:"multiMod"`
 	Cycles           [][]string     `json:"cycles"`
+	Repaired         []string       `json:"repaired"` // pinned entries the add rewrote in place
 }
 
 // newResolveJSON builds a resolveJSON from a resolution plan.
@@ -114,9 +116,10 @@ func newResolveJSON(plan service.ResolvePlan) resolveJSON {
 
 // shallowAddJSON is the shape of `mods add --json` without --resolve-deps.
 type shallowAddJSON struct {
-	Added   []string `json:"added"`
-	Missing []string `json:"missing"`
-	DryRun  bool     `json:"dryRun"`
+	Added    []string `json:"added"`
+	Missing  []string `json:"missing"`
+	DryRun   bool     `json:"dryRun"`
+	Repaired []string `json:"repaired"` // pinned entries the add rewrote in place
 }
 
 // modShowJSON is one item in `mods show --json`. Field names are our own, not
@@ -171,6 +174,18 @@ type removePreviewJSON struct {
 	RemovedItems []string `json:"removedItems"`
 	RemovedMaps  []string `json:"removedMaps"`
 	DryRun       bool     `json:"dryRun"`
+}
+
+// tokenChangeJSON is one Mods= entry rewritten by `mods unpin`.
+type tokenChangeJSON struct {
+	From string `json:"from"`
+	To   string `json:"to"` // empty when dropped because the mod ID was already enabled
+}
+
+// unpinJSON is the shape of `mods unpin --json`.
+type unpinJSON struct {
+	Changes []tokenChangeJSON `json:"changes"`
+	DryRun  bool              `json:"dryRun"`
 }
 
 // doctorCheckJSON is one health check in `doctor --json`.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -329,5 +330,345 @@ func TestCompleteConfigKeys(t *testing.T) {
 	got, _ := completeConfigKeys(nil, nil, "")
 	if !contains(got, "name") {
 		t.Errorf("config keys completion = %v; want name", got)
+	}
+}
+
+// TestModsUnpin rewrites workshop-pinned Mods= entries (which Build 42.20 reads
+// as "workshopid" and never loads) in place, in the profile build's form.
+func TestModsUnpin(t *testing.T) {
+	st := testStore(t)
+	ini := writeINI(t, "WorkshopItems=100100;200\nMods=A;100100\\CoolMod;\\B\nMap=\n")
+	if _, err := st.AddProfile(store.Profile{Name: "b42", IniPath: ini, Build: "b42"}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run(t, st, "mods", "unpin", "--profile", "b42", "--no-backup", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got unpinJSON
+	if uerr := json.Unmarshal([]byte(out), &got); uerr != nil {
+		t.Fatalf("unmarshal %q: %v", out, uerr)
+	}
+	if got.DryRun || len(got.Changes) != 1 || got.Changes[0].From != `100100\CoolMod` || got.Changes[0].To != `\CoolMod` {
+		t.Errorf("unpin = %+v; want one change 100100\\CoolMod -> \\CoolMod", got)
+	}
+	data, _ := os.ReadFile(ini)
+	if want := "WorkshopItems=100100;200\nMods=A;\\CoolMod;\\B\nMap=\n"; string(data) != want {
+		t.Errorf("file = %q; want %q", data, want)
+	}
+}
+
+func TestModsUnpinDryRunDoesNotWrite(t *testing.T) {
+	st := testStore(t)
+	body := "Mods=100100\\CoolMod\n"
+	ini := writeINI(t, body)
+
+	out, err := run(t, st, "mods", "unpin", "--dry-run", "--file", ini, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got unpinJSON
+	if uerr := json.Unmarshal([]byte(out), &got); uerr != nil {
+		t.Fatalf("unmarshal %q: %v", out, uerr)
+	}
+	// An ad-hoc --file has no build set, so the plain ID is proposed: it loads
+	// on Build 41 and on Build 42.20 and later.
+	if !got.DryRun || len(got.Changes) != 1 || got.Changes[0].To != "CoolMod" {
+		t.Errorf("preview = %+v; want one change to CoolMod", got)
+	}
+	if data, _ := os.ReadFile(ini); string(data) != body {
+		t.Errorf("file changed under --dry-run: %q", data)
+	}
+}
+
+func TestValidateHintsUnpin(t *testing.T) {
+	st := testStore(t)
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	useFakeSteam(t, cannedFake())
+	ini := writeINI(t, "WorkshopItems=100\nMods=100\\CoreLib\n")
+
+	out, err := run(t, st, "validate", "--file", ini)
+	if err == nil {
+		t.Errorf("a pinned entry does not load, so validate should exit non-zero; out=%q", out)
+	}
+	// The hint repeats the target, so running it as printed fixes this file and
+	// not the default profile.
+	if !strings.Contains(out, "pzmod mods unpin --file "+shellArg(ini)) {
+		t.Errorf("validate should point at `pzmod mods unpin --file %s`: %q", ini, out)
+	}
+}
+
+// TestModsUnpinText locks the human-readable output: one line per entry, the
+// dry run says what would happen, and a real run says it saved and whether a
+// backup was taken.
+func TestModsUnpinText(t *testing.T) {
+	st := testStore(t)
+	body := "Mods=A;100\\X;\\X;200\\Y\n"
+	ini := writeINI(t, body)
+
+	out, err := run(t, st, "mods", "unpin", "--file", ini, "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`100\X would be dropped (X is already enabled)`,
+		`200\Y -> Y`,
+		"would rewrite 1 entry and drop 1 duplicate (dry run, nothing written)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry run output missing %q:\n%s", want, out)
+		}
+	}
+	if data, _ := os.ReadFile(ini); string(data) != body {
+		t.Errorf("file changed under --dry-run: %q", data)
+	}
+
+	out, err = run(t, st, "mods", "unpin", "--file", ini, "--no-backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`100\X dropped (X is already enabled)`, "rewrote 1 entry and dropped 1 duplicate", "saved (no backup)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	// Only Mods= changes: no keys are added to the file.
+	if data, _ := os.ReadFile(ini); string(data) != "Mods=A;\\X;Y\n" {
+		t.Errorf("file = %q; want only Mods= rewritten", data)
+	}
+
+	// Nothing left to do.
+	out, err = run(t, st, "mods", "unpin", "--file", ini)
+	if err != nil || !strings.Contains(out, "no pinned entries") {
+		t.Errorf("second run: err=%v out=%q; want 'no pinned entries'", err, out)
+	}
+}
+
+// TestModsUnpinBackupAndB41 locks that a backup is taken by default, and that a
+// Build 41 profile gets the plain mod ID.
+func TestModsUnpinBackupAndB41(t *testing.T) {
+	st := testStore(t)
+	ini := writeINI(t, "Mods=100\\X;200\\Y\n")
+	p, err := st.AddProfile(store.Profile{Name: "old", IniPath: ini, Build: "b41"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// How a Build 41 server treats a pin is unverified, so B41 copy says what
+	// the entry is rather than claiming it won't load.
+	if out, err := run(t, st, "mods", "list", "--profile", "old"); err != nil || !strings.Contains(out, "pinned to a Workshop ID") || strings.Contains(out, "won't load") {
+		t.Errorf("B41 mods list = %q (%v); want 'pinned to a Workshop ID' and no load claim", out, err)
+	}
+	out, err := run(t, st, "mods", "unpin", "--profile", "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "rewrote 2 entries") || !strings.Contains(out, "saved (backup taken)") {
+		t.Errorf("output = %q; want 'rewrote 2 entries' and 'saved (backup taken)'", out)
+	}
+	if data, _ := os.ReadFile(ini); string(data) != "Mods=X;Y\n" {
+		t.Errorf("file = %q; want plain IDs for Build 41", data)
+	}
+	backups, err := st.Backups(p.ID)
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("backups = %v, %v; want exactly one", backups, err)
+	}
+}
+
+// TestDoctorPinnedOffline locks that doctor reports pinned entries without the
+// Steam API: the check is purely local, and `mods unpin` fixes it offline too.
+func TestDoctorPinnedOffline(t *testing.T) {
+	st := testStore(t)
+	ini := writeINI(t, "WorkshopItems=100\nMods=100\\CoreLib;\\Other\n")
+
+	out, err := run(t, st, "doctor", "--file", ini, "--offline", "--json")
+	if err == nil {
+		t.Errorf("doctor should exit non-zero when an entry cannot load; out=%q", out)
+	}
+	var got doctorJSON
+	if uerr := json.Unmarshal([]byte(out), &got); uerr != nil {
+		t.Fatalf("unmarshal %q: %v", out, uerr)
+	}
+	var mods *doctorCheckJSON // the "mod-entries" check
+	for i := range got.Checks {
+		if got.Checks[i].Name == "mod-entries" {
+			mods = &got.Checks[i]
+		}
+	}
+	if mods == nil || mods.Status != "error" || !strings.Contains(mods.Detail, "pzmod mods unpin --file "+shellArg(ini)) {
+		t.Fatalf("mods check = %+v; want an error pointing at `pzmod mods unpin --file %s`", mods, ini)
+	}
+	if got.OK {
+		t.Error("ok = true; want false")
+	}
+
+	// A clean config passes the check.
+	clean := writeINI(t, "WorkshopItems=100\nMods=\\CoreLib\n")
+	if out, err := run(t, st, "doctor", "--file", clean, "--offline"); err != nil {
+		t.Errorf("doctor on a clean config: err=%v out=%q", err, out)
+	}
+}
+
+// TestModsListMarksPinned locks that the text listing flags entries that never
+// load, the same way the TUI load-order screen does.
+func TestModsListMarksPinned(t *testing.T) {
+	st := testStore(t)
+	ini := writeINI(t, "Mods=\\A;100\\B\n")
+	out, err := run(t, st, "mods", "list", "--file", ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) < 3 || strings.Contains(lines[1], "pinned") || !strings.Contains(lines[2], `100\B  pinned, won't load`) {
+		t.Errorf("mods list output:\n%s\nwant only 100\\B marked as pinned", out)
+	}
+	// One hint, aimed at the same target, so running it as printed fixes this file.
+	if strings.Count(out, "mods unpin") != 1 || !strings.Contains(out, "hint: run `pzmod mods unpin --file "+shellArg(ini)+"` to rewrite the pinned entry") {
+		t.Errorf("mods list should end with one targeted unpin hint:\n%s", out)
+	}
+}
+
+func TestShellArgFor(t *testing.T) {
+	cases := []struct{ goos, in, want string }{
+		{"linux", "/srv/pz/servertest.ini", "/srv/pz/servertest.ini"},
+		{"linux", "/srv/my server/servertest.ini", "'/srv/my server/servertest.ini'"},
+		{"linux", "/srv/bob's/x.ini", `'/srv/bob'\''s/x.ini'`},
+		{"linux", `C:\pz\x.ini`, `'C:\pz\x.ini'`},
+		{"windows", `C:\pz\x.ini`, `C:\pz\x.ini`},
+		{"windows", `C:\Program Files\pz\x.ini`, `"C:\Program Files\pz\x.ini"`},
+		{"windows", `C:\Users\bob's\x.ini`, `"C:\Users\bob's\x.ini"`},
+	}
+	for _, c := range cases {
+		if got := shellArgFor(c.goos, c.in); got != c.want {
+			t.Errorf("shellArgFor(%s, %q) = %s; want %s", c.goos, c.in, got, c.want)
+		}
+	}
+}
+
+// TestModsAddB42WritesDeclaredPinUnpinned is the released bug end to end: on a
+// Build 42 profile, a Workshop page that declares its mod ID pinned
+// ("100100\CoolMod") must be written as "\CoolMod", and re-adding an item
+// whose entry is already pinned rewrites it in place and says so.
+func TestModsAddB42WritesDeclaredPinUnpinned(t *testing.T) {
+	st := testStore(t)
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	useFakeSteam(t, steamtest.New(
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100100",
+			Title: "Cool Mod", Description: "Workshop ID: 100100\nMod ID: 100100\\CoolMod\n"},
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "200200",
+			Title: "Other Mod", Description: "Mod ID: Other\n"},
+	))
+	ini := writeINI(t, "WorkshopItems=200200\nMods=First;200200\\Other;Last\nMap=\n")
+	if _, err := st.AddProfile(store.Profile{Name: "b42", IniPath: ini, Build: "b42"}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run(t, st, "mods", "add", "100100", "200200", "--profile", "b42", "--no-backup")
+	if err != nil {
+		t.Fatalf("mods add: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "fixed 1 pinned Mods= entry") {
+		t.Errorf("output should report the repair:\n%s", out)
+	}
+	data, _ := os.ReadFile(ini)
+	if want := "WorkshopItems=200200;100100\nMods=First;\\Other;Last;\\CoolMod\nMap=\n"; string(data) != want {
+		t.Errorf("file = %q; want %q", data, want)
+	}
+}
+
+func TestModsUnpinJSONNoChanges(t *testing.T) {
+	st := testStore(t)
+	body := "Mods=\\A;B\n"
+	ini := writeINI(t, body)
+	out, err := run(t, st, "mods", "unpin", "--file", ini, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "{\n  \"changes\": [],\n  \"dryRun\": false\n}" {
+		t.Errorf("unpin --json with nothing to do = %q", out)
+	}
+	if data, _ := os.ReadFile(ini); string(data) != body {
+		t.Errorf("file changed with nothing to unpin: %q", data)
+	}
+}
+
+// TestModsJSONReportsPins locks the machine-readable side: mods list --json
+// lists pinned entries, and mods add --json says which ones it repaired.
+func TestModsJSONReportsPins(t *testing.T) {
+	st := testStore(t)
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	useFakeSteam(t, steamtest.New(
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "200200",
+			Title: "Other Mod", Description: "Mod ID: Other\n"},
+	))
+	ini := writeINI(t, "WorkshopItems=200200\nMods=A;200200\\Other\n")
+
+	out, err := run(t, st, "mods", "list", "--file", ini, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list modsListJSON
+	if uerr := json.Unmarshal([]byte(out), &list); uerr != nil || !reflect.DeepEqual(list.Pinned, []string{`200200\Other`}) {
+		t.Fatalf("mods list --json pinned = %v (%v); want [200200\\Other]", list.Pinned, uerr)
+	}
+
+	// The text output counts the repair once, not also as a new mod.
+	out, err = run(t, st, "mods", "add", "200200", "--file", ini, "--dry-run", "--resolve-deps")
+	if err != nil || !strings.Contains(out, "+0 mods") || !strings.Contains(out, "would fix 1 pinned Mods= entry") {
+		t.Errorf("resolve text output = %q (%v); want +0 mods and one repair line", out, err)
+	}
+
+	for _, extra := range [][]string{nil, {"--resolve-deps"}} {
+		args := append([]string{"mods", "add", "200200", "--file", ini, "--dry-run", "--json"}, extra...)
+		out, err = run(t, st, args...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		var got struct {
+			Repaired []string  `json:"repaired"`
+			AddMods  *[]string `json:"addMods"` // only with --resolve-deps
+		}
+		if uerr := json.Unmarshal([]byte(out), &got); uerr != nil || !reflect.DeepEqual(got.Repaired, []string{`200200\Other`}) {
+			t.Errorf("%v: repaired = %v (%v); want [200200\\Other]\n%s", extra, got.Repaired, uerr, out)
+		}
+		if got.AddMods != nil && len(*got.AddMods) != 0 {
+			t.Errorf("%v: addMods = %v; a repair is listed under repaired only", extra, *got.AddMods)
+		}
+	}
+}
+
+// TestModsUnpinNotesUninstalledItem locks the cue for a pin left behind by an
+// item that was removed: the rewrite alone will not make that mod load.
+func TestModsUnpinNotesUninstalledItem(t *testing.T) {
+	st := testStore(t)
+	ini := writeINI(t, "WorkshopItems=100\nMods=100\\A;999\\Ghost\n")
+	out, err := run(t, st, "mods", "unpin", "--file", ini, "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `999\Ghost -> Ghost (Workshop item 999 is not installed)`) || strings.Contains(out, "item 100 is not installed") {
+		t.Errorf("unpin output:\n%s\nwant a not-installed note on 999\\Ghost only", out)
+	}
+}
+
+// TestModsAddResolveCleansDeadTwinPin locks the CLI resolver path for a dead
+// pin whose mod already loads from another entry: it is dropped and reported.
+func TestModsAddResolveCleansDeadTwinPin(t *testing.T) {
+	st := testStore(t)
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef")
+	useFakeSteam(t, steamtest.New(
+		steam.WorkshopItem{Result: 1, FileType: steam.FileTypeMod, PublishedFileID: "100",
+			Title: "Core Library", Description: "Mod ID: CoreLib\n"},
+	))
+	ini := writeINI(t, "WorkshopItems=100\nMods=100\\CoreLib;A;\\CoreLib\n")
+	out, err := run(t, st, "mods", "add", "100", "--resolve-deps", "--file", ini, "--no-backup")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "+0 mods") || !strings.Contains(out, "fixed 1 pinned Mods= entry") {
+		t.Errorf("output = %q; want +0 mods and one fix line", out)
+	}
+	if data, _ := os.ReadFile(ini); string(data) != "WorkshopItems=100\nMods=A;\\CoreLib\n" {
+		t.Errorf("file = %q; want the dead pin dropped and nothing else changed", data)
 	}
 }

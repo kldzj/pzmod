@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/kldzj/pzmod/pkg/build"
 	"github.com/kldzj/pzmod/pkg/domain"
 )
 
@@ -312,8 +313,10 @@ func (m *modlist) View(s *Session) string {
 		switch {
 		case sel && m.grabbed && !m.filter.has():
 			right = "✥ moving"
-		case ref.Workshop != "":
-			right = "pinned " + ref.Workshop
+		case ref.Pinned() && s.Build() == build.B41:
+			right = "pinned"
+		case ref.Pinned():
+			right = "pinned · won't load" // Build 42.20 reads "workshop\id" as "workshopid"
 		}
 		b.WriteString(renderRow(th, s.ContentWidth(), prefix, label, right, sel) + "\n")
 	}
@@ -328,10 +331,15 @@ func (m *modlist) View(s *Session) string {
 	case m.grabbed:
 		hint = th.Warn.Render("MOVING") + " - ↑/↓ to position, space to drop"
 	default:
-		hint = "←/→: switch tab   space: grab   J/K: move   t/b: top/bottom   s: suggest   /: filter   esc: back"
+		suggest := "s: suggest"
 		if sg := m.suggestion(); sg != nil && len(sg.Moved) > 0 {
-			hint = "←/→: switch tab   space: grab   J/K: move   t/b: top/bottom   s: suggest ✦   /: filter   esc: back"
+			suggest = "s: suggest ✦"
 		}
+		short := strings.Replace(suggest, ": ", " ", 1)
+		hint = fitLine(s.ContentWidth(),
+			"←/→: switch tab   space: grab   J/K: move   t/b: top/bottom   "+suggest+"   /: filter   esc: back",
+			"←/→ tab · space grab · J/K move · t/b top/bottom · "+short+" · / filter",
+			"←/→ tab · space grab · J/K move · "+short+" · / filter")
 	}
 	b.WriteString(th.Muted.Render(hint))
 	return pad(b.String())

@@ -26,8 +26,9 @@ func (s ServerMods) Clone() ServerMods {
 	}
 }
 
-// HasMod reports whether the load order enables modID, matching on the logical
-// mod ID so "\modID", "modID", and "workshop\modID" all count.
+// HasMod reports whether the load order lists modID, matching on the logical
+// mod ID so "modID", "\modID" and "workshop\modID" all count. A pinned entry
+// counts even though it does not load; PinnedMods lists those.
 func (s ServerMods) HasMod(modID string) bool {
 	for _, t := range s.Mods {
 		if ParseModRef(t).ID == modID {
@@ -37,6 +38,19 @@ func (s ServerMods) HasMod(modID string) bool {
 	return false
 }
 
+// PinnedMods returns the workshop-pinned entries of Mods= in load order,
+// exactly as written. The game reads "100100\X" as "100100X", so none of them
+// load (see ModRef).
+func (s ServerMods) PinnedMods() []string {
+	var out []string
+	for _, t := range s.Mods {
+		if ParseModRef(t).Pinned() {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // HasItem reports whether a Workshop ID is present.
 func (s ServerMods) HasItem(id string) bool { return contains(s.WorkshopItems, id) }
 
@@ -44,16 +58,121 @@ func (s ServerMods) HasItem(id string) bool { return contains(s.WorkshopItems, i
 func (s ServerMods) HasMap(name string) bool { return contains(s.Maps, name) }
 
 // AddMod enables a mod. token is a fully-formed Mods= entry (build it with
-// FormatModRef). No-op when a mod with the same logical ID is already enabled in
-// any form; otherwise the raw token is appended.
+// ModToken). AddMod leaves exactly the entries of that mod that load: it never
+// writes a pin (a pinned token is written as its plain mod ID, the form for a
+// build it cannot know; see ModToken), and it drops the mod's pinned entries,
+// which never load. If an entry that loads is already there, nothing else
+// changes. Otherwise the first pinned entry is rewritten to token in place,
+// keeping its load-order slot, or token is appended when there is none.
 func (s ServerMods) AddMod(token string) ServerMods {
 	out := s.Clone()
-	id := ParseModRef(token).ID
-	if id == "" || out.HasMod(id) {
+	ref := ParseModRef(token)
+	if ref.ID == "" {
 		return out
 	}
-	out.Mods = append(out.Mods, token)
+	if ref.Pinned() {
+		token = ref.ID
+	}
+	first, loads := -1, false
+	for i, t := range out.Mods {
+		r := ParseModRef(t)
+		if r.ID != ref.ID {
+			continue
+		}
+		if !r.Pinned() {
+			loads = true
+		} else if first < 0 {
+			first = i
+		}
+	}
+	if first < 0 {
+		if !loads {
+			out.Mods = append(out.Mods, token)
+		}
+		return out
+	}
+	kept := out.Mods[:0:0]
+	for i, t := range out.Mods {
+		r := ParseModRef(t)
+		switch {
+		case i == first && !loads:
+			kept = append(kept, token)
+		case r.ID == ref.ID && r.Pinned(): // a dead pin of the same mod
+		default:
+			kept = append(kept, t)
+		}
+	}
+	out.Mods = kept
 	return out
+}
+
+// replaceMod swaps the Mods= entry old (matched exactly, first occurrence) for
+// token, keeping its load-order position. When another entry that loads
+// already enables token's mod ID, old is dropped instead, so the ID stays
+// listed once and the entry the server was already loading keeps its slot.
+// No-op when old is absent or token has no mod ID.
+func (s ServerMods) replaceMod(old, token string) ServerMods {
+	out := s.Clone()
+	id := ParseModRef(token).ID
+	idx := -1
+	for i, t := range out.Mods {
+		if t == old {
+			idx = i
+			break
+		}
+	}
+	if id == "" || idx < 0 {
+		return out
+	}
+	for i, t := range out.Mods {
+		if r := ParseModRef(t); i != idx && r.ID == id && !r.Pinned() {
+			out.Mods = append(out.Mods[:idx], out.Mods[idx+1:]...)
+			return out
+		}
+	}
+	out.Mods[idx] = token
+	return out
+}
+
+// TokenChange records one Mods= entry rewritten by UnpinMod or UnpinMods. To
+// is empty when the entry was dropped because another entry that loads already
+// enables the same mod ID.
+type TokenChange struct {
+	From string
+	To   string
+}
+
+// UnpinMod rewrites the workshop-pinned Mods= entry token (matched exactly, as
+// it appears in the list) to ModToken(id, explicit), keeping its load-order
+// position, or drops it when another entry that loads already enables the same
+// mod ID. ok is false, and s is returned unchanged, when token is absent or not
+// pinned.
+func (s ServerMods) UnpinMod(token string, explicit bool) (out ServerMods, change TokenChange, ok bool) {
+	r := ParseModRef(token)
+	if !r.Pinned() || !contains(s.Mods, token) {
+		return s.Clone(), TokenChange{}, false
+	}
+	to := ModToken(r.ID, explicit)
+	out = s.replaceMod(token, to)
+	if len(out.Mods) < len(s.Mods) {
+		to = ""
+	}
+	return out, TokenChange{From: token, To: to}, true
+}
+
+// UnpinMods applies UnpinMod to every pinned entry, in load order, and reports
+// each change. Entries that already load are left exactly as they are.
+func (s ServerMods) UnpinMods(explicit bool) (ServerMods, []TokenChange) {
+	out := s.Clone()
+	var changes []TokenChange
+	for _, t := range s.PinnedMods() {
+		var c TokenChange
+		var ok bool
+		if out, c, ok = out.UnpinMod(t, explicit); ok {
+			changes = append(changes, c)
+		}
+	}
+	return out, changes
 }
 
 // AddItem appends a Workshop ID if absent.

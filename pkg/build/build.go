@@ -17,9 +17,9 @@ type Build string
 const (
 	// Unknown means the profile has not declared a build.
 	Unknown Build = ""
-	// B41 is the stable line with mature multiplayer.
+	// B41 is the legacy line.
 	B41 Build = "b41"
-	// B42 is the (as of writing) unstable line; its multiplayer still disables mods.
+	// B42 is the current line (the public Steam branch since 42.20).
 	B42 Build = "b42"
 )
 
@@ -46,6 +46,13 @@ func (b Build) Label() string {
 		return "Unspecified"
 	}
 }
+
+// ExplicitTokens reports whether new Mods= entries are written in the Build 42
+// form ("\id", see domain.ModToken). Only a Build 42 profile is: plain IDs load
+// on Build 41 and on Build 42.20 and later, so a profile with no build set gets
+// those. A backslash already in the config is no evidence either way, since
+// older pzmod versions copied whatever form a Workshop page used.
+func (b Build) ExplicitTokens() bool { return b == B42 }
 
 // Workshop tag names used to infer per-item build support.
 const (

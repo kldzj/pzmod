@@ -27,7 +27,7 @@ func (s *Services) Resolve(ctx context.Context, seeds []string, installed domain
 	edges := map[string][]string{} // itemID -> child IDs (for cycle detection)
 
 	installedItems := toSet(installed.WorkshopItems)
-	installedMods := modIDSet(installed.Mods)
+	installedMods := loadedModIDs(installed.Mods)
 	installedMaps := toSet(installed.Maps)
 
 	var plan domain.Plan
@@ -126,13 +126,26 @@ func toSet(s []string) map[string]bool {
 	return m
 }
 
-// modIDSet is toSet over the logical mod IDs of Mods= tokens.
-func modIDSet(tokens []string) map[string]bool {
+// loadedModIDs returns the logical IDs of the mods that load cleanly: every
+// entry for them loads. A mod with any pinned entry is left out (pins never
+// load), so a plan that includes it lets Plan.Apply clean it up: AddMod
+// rewrites a pinned-only mod in place, or drops the dead pins of one that
+// already loads from another entry.
+func loadedModIDs(tokens []string) map[string]bool {
 	m := make(map[string]bool, len(tokens))
+	pinned := map[string]bool{}
 	for _, t := range tokens {
-		if id := domain.ParseModRef(t).ID; id != "" {
-			m[id] = true
+		r := domain.ParseModRef(t)
+		switch {
+		case r.ID == "":
+		case r.Pinned():
+			pinned[r.ID] = true
+		default:
+			m[r.ID] = true
 		}
+	}
+	for id := range pinned {
+		delete(m, id)
 	}
 	return m
 }

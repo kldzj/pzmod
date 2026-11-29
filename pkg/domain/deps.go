@@ -10,14 +10,17 @@ type MultiModItem struct {
 // Plan is the outcome of dependency resolution: the additions needed to satisfy
 // a set of seed items plus everything they (transitively) require.
 type Plan struct {
-	AddWorkshopItems []string          // Workshop IDs to add (excludes collections)
-	AddMods          []string          // mod IDs to add to the load order
-	AddMaps          []string          // map folders to add
-	Missing          []string          // required IDs that could not be fetched
-	MultiMod         []MultiModItem    // items declaring multiple mod IDs
-	NoModID          []string          // content items with no parseable mod ID
-	Cycles           [][]string        // dependency cycles detected during closure
-	AddModSources    map[string]string // mod ID -> Workshop ID that provides it
+	AddWorkshopItems []string       // Workshop IDs to add (excludes collections)
+	AddMods          []string       // mod IDs to add to the load order
+	AddMaps          []string       // map folders to add
+	Missing          []string       // required IDs that could not be fetched
+	MultiMod         []MultiModItem // items declaring multiple mod IDs
+	NoModID          []string       // content items with no parseable mod ID
+	Cycles           [][]string     // dependency cycles detected during closure
+	// AddModSources maps each mod ID to the Workshop ID that provides it. It is
+	// informational: Apply never writes the provider into Mods=, since a
+	// workshop-pinned entry does not load.
+	AddModSources map[string]string
 }
 
 // Empty reports whether the plan adds nothing.
@@ -31,16 +34,15 @@ func (p Plan) HasItem(id string) bool {
 }
 
 // Apply returns sm with the plan's additions merged in. explicit selects the
-// Build 42 pinned write form ("workshop\modID"); when false, plain mod IDs are
-// written (Build 41). Mod tokens are formatted via FormatModRef using the
-// provider recorded in AddModSources.
+// Build 42 write form ("\modID"); when false, plain mod IDs are written
+// (Build 41). Mod tokens are formatted via ModToken.
 func (p Plan) Apply(sm ServerMods, explicit bool) ServerMods {
 	out := sm.Clone()
 	for _, id := range p.AddWorkshopItems {
 		out = out.AddItem(id)
 	}
 	for _, m := range p.AddMods {
-		out = out.AddMod(FormatModRef(p.AddModSources[m], m, explicit))
+		out = out.AddMod(ModToken(m, explicit))
 	}
 	for _, mp := range p.AddMaps {
 		out = out.AddMap(mp)
