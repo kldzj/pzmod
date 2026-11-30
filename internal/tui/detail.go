@@ -12,6 +12,7 @@ import (
 	"github.com/kldzj/pzmod/internal/bbcode"
 	"github.com/kldzj/pzmod/pkg/domain"
 	"github.com/kldzj/pzmod/internal/openurl"
+	"github.com/kldzj/pzmod/pkg/service"
 	"github.com/kldzj/pzmod/pkg/steam"
 )
 
@@ -223,7 +224,7 @@ func (d *detail) removeCmd(s *Session) tea.Cmd {
 		for _, it := range items {
 			byID[it.PublishedFileID] = it
 		}
-		plan := domain.PlanRemoval(id, removalDecl(byID, id), s.Cfg.ServerMods())
+		plan := domain.PlanRemoval(id, service.RemovalDecl(byID, id), s.Cfg.ServerMods())
 		return detailRemovePlanMsg{plan: plan, title: title}
 	})
 }

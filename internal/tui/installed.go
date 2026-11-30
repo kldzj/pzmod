@@ -9,6 +9,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/kldzj/pzmod/pkg/domain"
 	"github.com/kldzj/pzmod/internal/openurl"
+	"github.com/kldzj/pzmod/pkg/service"
 	"github.com/kldzj/pzmod/pkg/steam"
 )
 
@@ -191,7 +192,7 @@ func (in *installed) current() (installedRow, bool) {
 }
 
 func (in *installed) confirmRemove(s *Session, r installedRow) tea.Cmd {
-	plan := domain.PlanRemoval(r.id, removalDecl(in.items, r.id), s.Cfg.ServerMods())
+	plan := domain.PlanRemoval(r.id, service.RemovalDecl(in.items, r.id), s.Cfg.ServerMods())
 	desc := "item " + r.id
 	if len(plan.Mods) > 0 {
 		desc += " + mod " + strings.Join(plan.Mods, ", ")
@@ -250,24 +251,4 @@ func modsMapsLabel(mods, maps int) string {
 		parts = append(parts, fmt.Sprintf("%d maps", maps))
 	}
 	return strings.Join(parts, " · ")
-}
-
-// removalDecl is what domain.PlanRemoval needs to remove target: every form
-// target may be enabled as (KnownModIDs), and for the other items only what
-// they load on this build, so a mod one of them merely knows of from another
-// build's files is not kept for it.
-func removalDecl(items map[string]steam.WorkshopItem, target string) map[string]domain.ModDecl {
-	decl := make(map[string]domain.ModDecl, len(items))
-	for id, it := range items {
-		p := it.Parse()
-		mods := p.Mods
-		switch {
-		case id == target:
-			mods = it.KnownModIDs()
-		case it.OnlyOtherBuild():
-			mods = nil // it loads nothing here, whatever its page says
-		}
-		decl[id] = domain.ModDecl{Mods: mods, Maps: p.Maps}
-	}
-	return decl
 }

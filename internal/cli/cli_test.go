@@ -280,6 +280,8 @@ func TestDoctorBadFile(t *testing.T) {
 
 func TestModsRemoveDryRunDoesNotWrite(t *testing.T) {
 	st := testStore(t)
+	_ = st.SetGlobalKey("0123456789abcdef0123456789abcdef") // item removal looks up the item's mods
+	useFakeSteam(t, cannedFake())
 	ini := writeINI(t, "WorkshopItems=100;200\nMods=CoreLib;Weapons\n")
 
 	out, err := run(t, st, "mods", "remove", "100", "CoreLib", "--dry-run", "--file", ini, "--json")

@@ -185,6 +185,15 @@ type removePreviewJSON struct {
 	DryRun       bool     `json:"dryRun"`
 }
 
+// removeJSON is the shape of `mods remove --json`: the arguments, and what
+// was removed for them (an item's own mods and maps included).
+type removeJSON struct {
+	Removed      []string `json:"removed"`
+	RemovedMods  []string `json:"removedMods"`
+	RemovedItems []string `json:"removedItems"`
+	RemovedMaps  []string `json:"removedMaps"`
+}
+
 // tokenChangeJSON is one Mods= entry rewritten by `mods unpin`.
 type tokenChangeJSON struct {
 	From string `json:"from"`
