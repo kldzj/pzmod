@@ -101,7 +101,8 @@ func (d *detail) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 	case modsChangedMsg:
 		// quickAdd took the instant-add path (single mod, no maps): close the
 		// detail screen so the caller (search/installed) resumes. The toast has
-		// already been shown by app.go before delegating here.
+		// already been shown by app.go before delegating here. (An item that was
+		// already installed only gets a toast, and the screen stays.)
 		return d, Pop()
 	case tea.KeyMsg:
 		switch msg.String() {
