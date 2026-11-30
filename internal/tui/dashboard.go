@@ -40,7 +40,7 @@ func NewDashboard() Screen {
 			}
 			return Push(NewSaveConfirm())
 		}},
-		{"esc", "Switch profile", "back to the profile list", func(s *Session) tea.Cmd { return Pop() }},
+		{"esc", "Switch profile", "open the profile list", func(s *Session) tea.Cmd { return switchProfile(s) }},
 	}
 	items := make([]menuItem, len(entries))
 	d.actions = make([]func(s *Session) tea.Cmd, len(entries))
@@ -57,7 +57,10 @@ func (d *dashboard) Title() string { return "Dashboard" }
 
 // dashboardValidatedMsg carries the result of the one-shot background validation
 // that fires when a profile is first opened.
-type dashboardValidatedMsg struct{ report domain.Report }
+type dashboardValidatedMsg struct {
+	report domain.Report
+	gen    int // Session.Gen when the check started
+}
 
 func (d *dashboard) Init(s *Session) tea.Cmd {
 	if s.Cfg == nil || s.Validated {
@@ -66,19 +69,22 @@ func (d *dashboard) Init(s *Session) tea.Cmd {
 	s.Validated = true
 	sm := s.Cfg.ServerMods()
 	b := s.Build()
+	svc, gen := s.Svc, s.Gen // a profile switch swaps both while this runs
 	return s.Do(func(ctx context.Context) tea.Msg {
-		report, err := s.Svc.Validate(ctx, sm, b)
+		report, err := svc.Validate(ctx, sm, b)
 		if err != nil {
 			return nil
 		}
-		return dashboardValidatedMsg{report: report}
+		return dashboardValidatedMsg{report: report, gen: gen}
 	})
 }
 
 func (d *dashboard) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 	if vm, ok := msg.(dashboardValidatedMsg); ok {
-		r := vm.report
-		s.LastValidation = &r
+		if vm.gen == s.Gen { // else it's about a profile that has been closed
+			r := vm.report
+			s.LastValidation = &r
+		}
 		return d, nil
 	}
 	key, ok := msg.(tea.KeyMsg)
@@ -123,6 +129,16 @@ func (d *dashboard) View(s *Session) string {
 	b.WriteString(d.menu.View(th, s.ContentWidth()))
 	b.WriteString("\n\n" + th.Muted.Render("★ free & open source · star it: github.com/kldzj/pzmod"))
 	return pad(b.String())
+}
+
+// switchProfile goes back to the profile list, asking first when there are
+// unsaved changes: reopening a profile reloads it from disk.
+func switchProfile(s *Session) tea.Cmd {
+	leave := func() tea.Msg { return closeProfileMsg{} }
+	if s.Dirty() {
+		return ConfirmY("You have unsaved changes. Switch profile and discard them?", leave)
+	}
+	return leave
 }
 
 // validationSummary renders a one-line status from the last validation run.

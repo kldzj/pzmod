@@ -42,6 +42,7 @@ type validateMsg struct {
 	extra    []domain.Finding
 	err      error
 	folderOK bool // the profile's Workshop content folder exists (checked off the UI thread)
+	gen      int  // Session.Gen when the run started
 }
 
 type revalidateMsg struct{}
@@ -58,6 +59,7 @@ func (v *validate) run(s *Session) tea.Cmd {
 		folder = profile.WorkshopContentPath
 	}
 	svc := s.Svc // the folder screen may swap s.Svc while this runs
+	gen := s.Gen
 	return s.Do(func(ctx context.Context) tea.Msg {
 		// A stale network mount can block a stat for seconds, so check the
 		// folder here, once per run, and never from View.
@@ -66,7 +68,7 @@ func (v *validate) run(s *Session) tea.Cmd {
 		if err != nil {
 			// Pinned entries are found from the config alone, so they can still
 			// be shown and fixed while the Workshop is unreachable.
-			return validateMsg{err: err, report: service.LocalChecks(sm, b), folderOK: folderOK}
+			return validateMsg{err: err, report: service.LocalChecks(sm, b), folderOK: folderOK, gen: gen}
 		}
 		var extra []domain.Finding
 		if mp := domain.SuggestMapOrder(sm.Maps); len(mp.Moved) > 0 {
@@ -85,7 +87,7 @@ func (v *validate) run(s *Session) tea.Cmd {
 				})
 			}
 		}
-		return validateMsg{report: report, extra: extra, folderOK: folderOK}
+		return validateMsg{report: report, extra: extra, folderOK: folderOK, gen: gen}
 	})
 }
 
@@ -98,6 +100,9 @@ func (v *validate) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case validateMsg:
+		if msg.gen != s.Gen {
+			return v, nil // a run for a profile that has since been closed
+		}
 		if msg.err != nil && len(msg.report.Findings) == 0 && !v.shown {
 			return v, tea.Batch(Fail(msg.err), Pop()) // nothing to show at all
 		}

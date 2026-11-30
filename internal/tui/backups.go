@@ -106,6 +106,11 @@ func (b *backups) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 			}
 		case "r":
 			if e, ok := b.current(); ok {
+				if s.Dirty() {
+					// The pre-restore backup covers the file on disk, not edits
+					// that were never saved.
+					return b, ConfirmY("Restore "+e.ID+"? You have unsaved changes, and restoring discards them. (The file on disk is backed up first.)", b.restoreCmd(s, e.ID))
+				}
 				return b, Confirm("Restore "+e.ID+"? (current config is backed up first)", b.restoreCmd(s, e.ID))
 			}
 		}
@@ -173,6 +178,7 @@ func (b *backups) restoreCmd(s *Session, id string) tea.Cmd {
 			return ErrMsg{Err: err}
 		}
 		s.Cfg = cfg
+		s.LastValidation = nil // it described the config that was replaced
 		return restoredMsg{}
 	}
 }
