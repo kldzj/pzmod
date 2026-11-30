@@ -1,12 +1,17 @@
 package tui
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/kldzj/pzmod/internal/filelock"
 	"github.com/kldzj/pzmod/pkg/domain"
+	"github.com/kldzj/pzmod/pkg/serverconfig"
 )
 
 // dashboard is the main menu for the open profile.
@@ -160,8 +165,23 @@ func validationSummary(s *Session) string {
 	}
 }
 
-// saveCmd snapshots the config then writes it.
-func saveCmd(s *Session) tea.Cmd {
+// lockConfig takes pzmod's lock on the open config for one write, so a save
+// and a pzmod command changing the same file take turns.
+func lockConfig(s *Session) (release func(), err error) {
+	release, err = filelock.LockConfig(s.ctx(), s.Store.Root(), s.Cfg.Path(), 10*time.Second)
+	switch {
+	case errors.Is(err, filelock.ErrBusy):
+		return nil, fmt.Errorf("%w; try again in a moment", err)
+	case errors.Is(err, filelock.ErrUnavailable):
+		return func() {}, nil // the merge-on-save still guards the file
+	}
+	return release, err
+}
+
+// saveCmd snapshots the config then writes it. Keys in override were shown on
+// the save screen as on-disk changes the save overwrites, and take this
+// session's value.
+func saveCmd(s *Session, override ...string) tea.Cmd {
 	return func() tea.Msg {
 		if s.Cfg == nil {
 			return nil
@@ -169,13 +189,30 @@ func saveCmd(s *Session) tea.Cmd {
 		if !s.Cfg.HasUnsavedChanges() {
 			return ToastMsg{Text: "nothing to save"}
 		}
+		release, err := lockConfig(s)
+		if err != nil {
+			return ErrMsg{Err: err}
+		}
+		defer release()
+		// Check for a conflict first, so a refused save leaves no backup.
+		if err := s.Cfg.CheckDisk(override...); err != nil {
+			return ErrMsg{Err: fmt.Errorf("%w; press ctrl+s to review", err)}
+		}
 		if s.Profile != nil {
 			if _, err := s.Svc.SnapshotProfile(*s.Profile, "before save", "auto"); err != nil {
 				return ErrMsg{Err: err}
 			}
 		}
-		if err := s.Cfg.Save(); err != nil {
+		mine := s.Cfg.Bytes()
+		if err := s.Cfg.SaveOverriding(override...); err != nil {
+			if errors.Is(err, serverconfig.ErrChangedOnDisk) {
+				err = fmt.Errorf("%w; press ctrl+s to review", err)
+			}
 			return ErrMsg{Err: err}
+		}
+		if !bytes.Equal(mine, s.Cfg.Bytes()) {
+			s.LastValidation = nil // the file's own changes may touch the mod lists
+			return ToastMsg{Text: "saved, keeping the changes made outside pzmod"}
 		}
 		return ToastMsg{Text: "saved"}
 	}

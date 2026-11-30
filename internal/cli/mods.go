@@ -94,6 +94,13 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if dry, _ := cmd.Flags().GetBool("dry-run"); !dry {
+				release, err := t.lockForEdit(cmd, st)
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			cfg, err := t.config()
 			if err != nil {
 				return err
@@ -208,12 +215,7 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 			}
 
 			cfg.ApplyServerMods(projected)
-			if noBackup, _ := cmd.Flags().GetBool("no-backup"); !noBackup {
-				if _, err := svc.SnapshotProfile(t.profile, "before mods add", "auto"); err != nil {
-					return err
-				}
-			}
-			if err := cfg.Save(); err != nil {
+			if err := saveConfig(cmd, svc, t, cfg, "before mods add"); err != nil {
 				return err
 			}
 			if asJSON {
@@ -239,6 +241,13 @@ func newModsRemoveCmd(st *store.Store) *cobra.Command {
 			t, err := resolveTarget(cmd, st)
 			if err != nil {
 				return err
+			}
+			if dry, _ := cmd.Flags().GetBool("dry-run"); !dry {
+				release, err := t.lockForEdit(cmd, st)
+				if err != nil {
+					return err
+				}
+				defer release()
 			}
 			cfg, err := t.config()
 			if err != nil {
@@ -266,12 +275,7 @@ func newModsRemoveCmd(st *store.Store) *cobra.Command {
 			}
 
 			cfg.ApplyServerMods(after)
-			if noBackup, _ := cmd.Flags().GetBool("no-backup"); !noBackup {
-				if _, err := t.services(st).SnapshotProfile(t.profile, "before mods remove", "auto"); err != nil {
-					return err
-				}
-			}
-			if err := cfg.Save(); err != nil {
+			if err := saveConfig(cmd, t.services(st), t, cfg, "before mods remove"); err != nil {
 				return err
 			}
 			if jsonEnabled(cmd) {
@@ -303,21 +307,23 @@ func newModsUnpinCmd(st *store.Store) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			if !dryRun {
+				release, err := t.lockForEdit(cmd, st)
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			cfg, err := t.config()
 			if err != nil {
 				return err
 			}
 			after, changes := cfg.ServerMods().UnpinMods(t.build().ExplicitTokens())
-			dryRun, _ := cmd.Flags().GetBool("dry-run")
 
 			if len(changes) > 0 && !dryRun {
 				cfg.ApplyServerMods(after)
-				if noBackup, _ := cmd.Flags().GetBool("no-backup"); !noBackup {
-					if _, err := t.services(st).SnapshotProfile(t.profile, "before mods unpin", "auto"); err != nil {
-						return err
-					}
-				}
-				if err := cfg.Save(); err != nil {
+				if err := saveConfig(cmd, t.services(st), t, cfg, "before mods unpin"); err != nil {
 					return err
 				}
 			}

@@ -30,7 +30,7 @@ server, and keeps timestamped backups, all while preserving your
 - **Backups & rollback**: every save snapshots the config; restore in one step
 - **Multiple server profiles**: manage several configs from one place
 - **Build 41 / Build 42 awareness**: per-profile build, compatibility hints, and `Mods=` entries written the way each build loads them
-- **Byte-exact config edits**: comments, ordering, and line endings are preserved
+- **Byte-exact config edits**: comments, ordering, and line endings are preserved, and saving keeps changes made to the file outside pzmod (the server rewrites it on every start)
 
 ## Demo
 

@@ -31,6 +31,15 @@ func newSetCmd(st *store.Store) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			noSave, _ := cmd.Flags().GetBool("no-save")
+			if !dryRun && !noSave {
+				release, err := t.lockForEdit(cmd, st)
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			cfg, err := t.config()
 			if err != nil {
 				return err
@@ -46,7 +55,7 @@ func newSetCmd(st *store.Store) *cobra.Command {
 				value = tf(value)
 			}
 
-			if dryRun, _ := cmd.Flags().GetBool("dry-run"); dryRun {
+			if dryRun {
 				if jsonEnabled(cmd) {
 					return emitJSON(cmd, setPreviewJSON{Key: args[0], Old: old, New: value, DryRun: true})
 				}
@@ -56,7 +65,7 @@ func newSetCmd(st *store.Store) *cobra.Command {
 
 			cfg.Set(key, value)
 
-			if noSave, _ := cmd.Flags().GetBool("no-save"); noSave {
+			if noSave {
 				if jsonEnabled(cmd) {
 					return emitJSON(cmd, map[string]string{"config": cfg.String()})
 				}
@@ -64,7 +73,7 @@ func newSetCmd(st *store.Store) *cobra.Command {
 				return nil
 			}
 			if err := cfg.Save(); err != nil {
-				return err
+				return rerunHint(err)
 			}
 			if jsonEnabled(cmd) {
 				return emitJSON(cmd, map[string]any{"key": args[0], "value": value, "saved": true})

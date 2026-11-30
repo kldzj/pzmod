@@ -64,6 +64,13 @@ func newBackupSnapshotCmd(st *store.Store) *cobra.Command {
 				return err
 			}
 			note, _ := cmd.Flags().GetString("note")
+			// The lock also keeps this backup's index update from racing a
+			// pzmod command that backs up the same profile before saving.
+			release, err := t.lockForEdit(cmd, st)
+			if err != nil {
+				return err
+			}
+			defer release()
 			entry, err := t.services(st).SnapshotProfile(t.profile, note, "manual")
 			if err != nil {
 				return err
@@ -90,6 +97,11 @@ func newBackupRestoreCmd(st *store.Store) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			release, err := t.lockForEdit(cmd, st)
+			if err != nil {
+				return err
+			}
+			defer release()
 			if err := st.Restore(t.profileID(), args[0], t.iniPath()); err != nil {
 				return err
 			}
