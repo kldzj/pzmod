@@ -105,6 +105,7 @@ pzmod search hydrocraft
 pzmod mods add 2392709985 --resolve-deps
 pzmod mods show 2392709985 # print resolved details without adding
 pzmod mods add 2392709985 --dry-run # preview what would be added, write nothing
+pzmod mods remove 2392709985 # remove an item with the mods and maps only it ships
 pzmod mods unpin            # rewrite workshop\id entries, which Build 42.20 cannot load
 pzmod validate              # exits non-zero on errors (CI-friendly)
 pzmod doctor # one-shot health check (key, config, build, validation)

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -235,14 +236,21 @@ func newModsAddCmd(st *store.Store) *cobra.Command {
 func newModsRemoveCmd(st *store.Store) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove <id...>",
-		Short: "Remove mod IDs and/or workshop items",
-		Args:  cobra.MinimumNArgs(1),
+		Short: "Remove workshop items (with their own mods and maps), mod IDs and/or maps",
+		Long: "Removes each Workshop item together with the mods and maps only it ships, as the\n" +
+			"terminal app does: a mod or map that another installed item also ships stays, and so\n" +
+			"does a mod no item ships (added by hand). Looking up an item's mods needs the Steam\n" +
+			"Workshop (with --workshop-path, the IDs come from the downloaded mod.info files);\n" +
+			"--item-only removes just the WorkshopItems entry instead. Mod IDs and map folders\n" +
+			"given as arguments are removed as given.",
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			t, err := resolveTarget(cmd, st)
 			if err != nil {
 				return err
 			}
-			if dry, _ := cmd.Flags().GetBool("dry-run"); !dry {
+			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			if !dryRun {
 				release, err := t.lockForEdit(cmd, st)
 				if err != nil {
 					return err
@@ -254,23 +262,24 @@ func newModsRemoveCmd(st *store.Store) *cobra.Command {
 				return err
 			}
 			before := cfg.ServerMods().Clone()
-			after := before
-			for _, id := range args {
-				after = after.RemoveItem(id).RemoveMod(id).RemoveMap(id)
+			itemOnly, _ := cmd.Flags().GetBool("item-only")
+			after, err := planRemove(cmd, st, t, before, args, itemOnly)
+			if err != nil {
+				return err
+			}
+			removed := removePreviewJSON{
+				RemovedMods:  orEmpty(removedFrom(before.Mods, after.Mods)),
+				RemovedItems: orEmpty(removedFrom(before.WorkshopItems, after.WorkshopItems)),
+				RemovedMaps:  orEmpty(removedFrom(before.Maps, after.Maps)),
 			}
 
-			if dryRun, _ := cmd.Flags().GetBool("dry-run"); dryRun {
-				prev := removePreviewJSON{
-					RemovedMods:  orEmpty(removedFrom(before.Mods, after.Mods)),
-					RemovedItems: orEmpty(removedFrom(before.WorkshopItems, after.WorkshopItems)),
-					RemovedMaps:  orEmpty(removedFrom(before.Maps, after.Maps)),
-					DryRun:       true,
-				}
+			if dryRun {
+				removed.DryRun = true
 				if jsonEnabled(cmd) {
-					return emitJSON(cmd, prev)
+					return emitJSON(cmd, removed)
 				}
 				cmd.Printf("would remove %d mod(s), %d item(s), %d map(s) (dry run, nothing written)\n",
-					len(prev.RemovedMods), len(prev.RemovedItems), len(prev.RemovedMaps))
+					len(removed.RemovedMods), len(removed.RemovedItems), len(removed.RemovedMaps))
 				return nil
 			}
 
@@ -279,16 +288,82 @@ func newModsRemoveCmd(st *store.Store) *cobra.Command {
 				return err
 			}
 			if jsonEnabled(cmd) {
-				return emitJSON(cmd, map[string][]string{"removed": args})
+				return emitJSON(cmd, removeJSON{Removed: args, RemovedMods: removed.RemovedMods,
+					RemovedItems: removed.RemovedItems, RemovedMaps: removed.RemovedMaps})
 			}
+			cmd.Printf("removed %d mod(s), %d item(s), %d map(s)\n",
+				len(removed.RemovedMods), len(removed.RemovedItems), len(removed.RemovedMaps))
 			return nil
 		},
 	}
+	cmd.Flags().Bool("item-only", false, "remove only each item's WorkshopItems entry, keeping its mods and maps (no Steam lookup); mod IDs and maps given as arguments are still removed")
 	cmd.Flags().Bool("no-backup", false, "do not snapshot before saving")
 	cmd.Flags().Bool("dry-run", false, "show what would be removed without writing")
 	cmd.ValidArgsFunction = completeInstalledIDs(st)
 	addTargetFlags(cmd)
+	addWorkshopFlag(cmd)
 	return cmd
+}
+
+// planRemove removes args from sm: each installed Workshop item with the mods
+// and maps only it ships (service.RemovalDecl, as in the terminal app), and any
+// arg that names a mod or a map directly. Finding an item's mods needs the
+// Workshop, so without it nothing is planned and the error says why; itemOnly
+// skips the lookup and removes just the items' entries.
+func planRemove(cmd *cobra.Command, st *store.Store, t target, sm domain.ServerMods, args []string, itemOnly bool) (domain.ServerMods, error) {
+	var items []string
+	for _, id := range args {
+		if !itemOnly && slices.Contains(sm.WorkshopItems, id) && !slices.Contains(items, id) {
+			items = append(items, id)
+		}
+	}
+	after := sm
+	if len(items) > 0 {
+		var fetched []steam.WorkshopItem
+		var gone []string
+		svc, err := t.servicesWithSteam(st)
+		if err == nil {
+			fetched, gone, err = svc.Details(cmd.Context(), sm.WorkshopItems)
+		}
+		if err != nil {
+			noun := "item " + items[0] + " ships"
+			if len(items) > 1 {
+				noun = "items " + strings.Join(items, ", ") + " ship"
+			}
+			return sm, fmt.Errorf("can't look up which mods and maps %s: %w; nothing was written "+
+				"(--item-only removes just the WorkshopItems entry)", noun, err)
+		}
+		byID := make(map[string]steam.WorkshopItem, len(fetched))
+		for _, it := range fetched {
+			byID[it.PublishedFileID] = it
+		}
+		for _, id := range items {
+			if slices.Contains(gone, id) {
+				cmd.PrintErrf("note: item %s is no longer on the Workshop, so pzmod can't tell which mods and maps are its own; they stay\n", id)
+			}
+			after = domain.PlanRemoval(id, service.RemovalDecl(byID, id), after).Apply(after)
+		}
+		// An installed item the Workshop no longer knows can't protect the mods
+		// and maps it ships: say so when any of them goes.
+		var unknown []string
+		for _, id := range gone {
+			if !slices.Contains(items, id) {
+				unknown = append(unknown, id)
+			}
+		}
+		if len(unknown) > 0 && len(removedFrom(sm.Mods, after.Mods))+len(removedFrom(sm.Maps, after.Maps)) > 0 {
+			which := "installed item " + unknown[0] + " is"
+			if len(unknown) > 1 {
+				which = "installed items " + strings.Join(unknown, ", ") + " are"
+			}
+			cmd.PrintErrf("note: %s no longer on the Workshop, so pzmod can't tell whether "+
+				"one of the removed mods or maps also came from there\n", which)
+		}
+	}
+	for _, id := range args {
+		after = after.RemoveItem(id).RemoveMod(id).RemoveMap(id)
+	}
+	return after, nil
 }
 
 func newModsUnpinCmd(st *store.Store) *cobra.Command {
