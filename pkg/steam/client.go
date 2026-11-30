@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -111,7 +112,7 @@ func (c *Client) doGet(ctx context.Context, endpoint string, query url.Values, o
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return c.requestFailed(err)
 	}
 	defer resp.Body.Close()
 
@@ -123,6 +124,43 @@ func (c *Client) doGet(ctx context.Context, endpoint string, query url.Values, o
 	}
 
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// requestError is a failed request, worded without the request URL: the URL
+// carries the API key, and net/http and the retry client both quote it. It
+// unwraps only to a context error, so the key can't surface through the error
+// chain either.
+type requestError struct {
+	msg   string
+	cause error // context.Canceled or context.DeadlineExceeded, else nil
+}
+
+func (e *requestError) Error() string { return e.msg }
+func (e *requestError) Unwrap() error { return e.cause }
+
+// requestFailed turns an error from the HTTP client into a requestError whose
+// reason is the innermost error that doesn't quote a URL ("dial tcp ...:
+// connection refused", "context deadline exceeded").
+func (c *Client) requestFailed(err error) error {
+	e := &requestError{}
+	switch {
+	case errors.Is(err, context.Canceled):
+		e.cause = context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		e.cause = context.DeadlineExceeded
+	}
+	reason := "request failed"
+	for x := err; x != nil; x = errors.Unwrap(x) {
+		if m := x.Error(); !strings.Contains(m, "://") {
+			reason = m
+			break
+		}
+	}
+	if c.apiKey != "" { // belt and braces: no wording may ever carry the key
+		reason = strings.ReplaceAll(reason, c.apiKey, "<redacted>")
+	}
+	e.msg = "could not reach the Steam Workshop API: " + reason
+	return e
 }
 
 // baseQuery returns a query value set seeded with the API key.

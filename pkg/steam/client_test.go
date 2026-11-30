@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/go-retryablehttp"
 )
 
 func testClient(t *testing.T, h http.HandlerFunc, opts ...Option) *Client {
@@ -199,5 +201,50 @@ func TestQueryFilesBrowseDefault(t *testing.T) {
 	}
 	if captured.Has("search_text") {
 		t.Errorf("search_text should be absent for browse")
+	}
+}
+
+// TestErrorsNeverContainKey locks that a failed request never puts the API key
+// in an error: the key travels in the query string, and net/http and the
+// retry client both quote the full URL, so it reached terminals, JSON error
+// output and bug reports.
+func TestErrorsNeverContainKey(t *testing.T) {
+	const key = "0123456789ABCDEF0123456789ABCDEF"
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close() // connection refused from now on
+	rc := retryablehttp.NewClient()
+	rc.Logger, rc.RetryMax, rc.RetryWaitMin, rc.RetryWaitMax = nil, 1, time.Millisecond, time.Millisecond
+	for name, h := range map[string]*http.Client{"plain": {}, "retrying": rc.StandardClient()} {
+		t.Run(name, func(t *testing.T) {
+			c := New(key, WithBaseURL(srv.URL), WithRateLimiter(nil), WithHTTPClient(h))
+			_, _, err := c.GetDetails(context.Background(), []string{"100"})
+			if err == nil {
+				t.Fatal("want an error from a closed server")
+			}
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				if s := fmt.Sprintf("%v %+v %#v", e, e, e); strings.Contains(s, key) {
+					t.Fatalf("error chain contains the API key: %T", e)
+				}
+			}
+			if !strings.Contains(err.Error(), "Steam Workshop") || strings.Contains(err.Error(), "?") {
+				t.Errorf("error = %q; want a short Steam Workshop error without the request URL", err)
+			}
+		})
+	}
+}
+
+// TestErrorsKeepCancellation locks that callers can still tell a cancelled
+// or timed-out request apart from a network failure.
+func TestErrorsKeepCancellation(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) { time.Sleep(time.Second) })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := c.GetDetails(ctx, []string{"100"}); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "TESTKEY") {
+		t.Errorf("err = %v; want context.Canceled, without the key", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, _, err := c.GetDetails(ctx, []string{"100"}); !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "TESTKEY") {
+		t.Errorf("err = %v; want context.DeadlineExceeded, without the key", err)
 	}
 }
