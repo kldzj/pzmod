@@ -32,7 +32,8 @@ func (a *addByID) Init(s *Session) tea.Cmd { return textinput.Blink }
 func (a *addByID) Update(s *Session, msg tea.Msg) (Screen, tea.Cmd) {
 	// Handle modsChangedMsg before key processing: quickAdd took the instant-add
 	// path and has already mutated the config; close this screen so the installed
-	// list behind us resumes (and refreshes via resumedMsg).
+	// list behind us resumes (and refreshes via resumedMsg). When the item was
+	// already installed, quickAdd only toasts and this screen stays open.
 	if _, ok := msg.(modsChangedMsg); ok {
 		return a, Pop()
 	}
