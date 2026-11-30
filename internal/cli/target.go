@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
+	"github.com/kldzj/pzmod/internal/filelock"
 	"github.com/kldzj/pzmod/pkg/build"
 	"github.com/kldzj/pzmod/internal/pathutil"
 	"github.com/kldzj/pzmod/pkg/serverconfig"
@@ -115,6 +117,33 @@ func resolveTargetProfile(cmd *cobra.Command, st *store.Store) (target, error) {
 		}
 		return target{profile: p}, nil
 	}
+}
+
+// lockWait is how long a command that changes the config waits for another
+// pzmod command changing the same file to finish.
+const lockWait = 2 * time.Minute
+
+// lockForEdit takes pzmod's lock on the target's servertest.ini, for a command
+// that changes it or its backups: call it before reading the config and
+// release when done. pzmod commands run at the same time on one file then take
+// turns instead of overwriting each other. Dry runs and read-only commands
+// don't take it. When the lock can't be taken at all, a note says so and the
+// command goes ahead (the config's merge-on-save still applies).
+func (t target) lockForEdit(cmd *cobra.Command, st *store.Store) (release func(), err error) {
+	return lockPath(cmd, st, t.iniPath())
+}
+
+// lockPath is lockForEdit for any config file pzmod is about to write.
+func lockPath(cmd *cobra.Command, st *store.Store, path string) (release func(), err error) {
+	release, err = filelock.LockConfig(cmd.Context(), st.Root(), path, lockWait)
+	switch {
+	case errors.Is(err, filelock.ErrBusy):
+		return nil, fmt.Errorf("%w (%s); try again when it has finished", err, path)
+	case errors.Is(err, filelock.ErrUnavailable):
+		cmd.PrintErrf("note: %v; going ahead without it\n", err)
+		return func() {}, nil
+	}
+	return release, err
 }
 
 // config loads the target's servertest.ini.

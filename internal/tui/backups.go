@@ -149,6 +149,13 @@ func (b *backups) current() (store.BackupEntry, bool) {
 func (b *backups) snapshot(s *Session) tea.Cmd {
 	profile := *s.Profile
 	return func() tea.Msg {
+		// The lock keeps this backup's index update from racing a pzmod
+		// command that backs up the same profile before saving.
+		release, err := lockConfig(s)
+		if err != nil {
+			return ErrMsg{Err: err}
+		}
+		defer release()
 		if _, err := s.Svc.SnapshotProfile(profile, "manual snapshot", "manual"); err != nil {
 			return ErrMsg{Err: err}
 		}
@@ -170,6 +177,11 @@ func (b *backups) restoreCmd(s *Session, id string) tea.Cmd {
 	pid := s.Profile.ID
 	path := s.Profile.IniPath
 	return func() tea.Msg {
+		release, err := lockConfig(s)
+		if err != nil {
+			return ErrMsg{Err: err}
+		}
+		defer release()
 		if err := s.Store.Restore(pid, id, path); err != nil {
 			return ErrMsg{Err: err}
 		}

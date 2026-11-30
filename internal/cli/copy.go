@@ -33,6 +33,11 @@ func newCopyCmd(st *store.Store) *cobra.Command {
 					return fmt.Errorf("%s already exists (use --force to overwrite)", dest)
 				}
 			}
+			release, err := lockPath(cmd, st, dest)
+			if err != nil {
+				return err
+			}
+			defer release()
 			if err := cfg.SaveTo(dest); err != nil {
 				return err
 			}

@@ -199,9 +199,13 @@ func ConfirmY(prompt string, onConfirm tea.Cmd) tea.Cmd {
 
 // Do runs fn with the session context off the UI thread and delivers its msg.
 func (s *Session) Do(fn func(ctx context.Context) tea.Msg) tea.Cmd {
-	ctx := s.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := s.ctx()
 	return func() tea.Msg { return fn(ctx) }
+}
+
+func (s *Session) ctx() context.Context {
+	if s.Ctx == nil {
+		return context.Background()
+	}
+	return s.Ctx
 }
