@@ -38,6 +38,11 @@ type Session struct {
 	// Validated guards the one-shot auto-validate on profile open.
 	Validated bool
 
+	// Gen changes whenever a profile is opened or closed. Async work tags its
+	// result with the Gen it started under, so a result that arrives after a
+	// profile switch is dropped instead of being shown for the new profile.
+	Gen int
+
 	// UpdateLatest holds the newest released version when an update is available
 	// (empty otherwise, and always empty on dev builds). Set once by a background
 	// check at startup and shown as a hint in the top bar.
@@ -57,7 +62,17 @@ func (s *Session) OpenProfile(p store.Profile) error {
 	s.Svc = s.NewServices(key)
 	s.Cfg = cfg
 	s.Validated = false
+	s.LastValidation = nil // never show another profile's result
+	s.Gen++
 	return nil
+}
+
+// CloseProfile forgets the open profile and its config (and any unsaved edits
+// in it), as when switching back to the profile list.
+func (s *Session) CloseProfile() {
+	s.Profile, s.Cfg = nil, nil
+	s.LastValidation, s.Validated = nil, false
+	s.Gen++
 }
 
 // NewServices builds the service layer for key, pointed at the open profile's

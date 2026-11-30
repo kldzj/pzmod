@@ -23,6 +23,7 @@ type confirmState struct {
 	prompt    string
 	onConfirm tea.Cmd
 	onlyY     bool
+	quitGuard bool // this is the unsaved-changes quit dialog
 }
 
 type model struct {
@@ -147,7 +148,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch {
 		case key.Matches(msg, m.s.Keys.Quit):
-			return m, m.requestQuit()
+			return m, m.interrupt()
 		case key.Matches(msg, m.s.Keys.Help):
 			m.showHelp = true
 			return m, nil
@@ -185,6 +186,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ReplaceMsg:
 		m.stack[len(m.stack)-1] = msg.Screen
 		return m, msg.Screen.Init(m.s)
+	case closeProfileMsg:
+		// Back to the profile list: the one below the dashboard, or a new one
+		// when the app was started on a profile (pzmod --profile/--file).
+		m.s.CloseProfile()
+		if len(m.stack) > 1 {
+			m.stack = m.stack[:len(m.stack)-1]
+			return m, func() tea.Msg { return resumedMsg{} }
+		}
+		m.stack[0] = NewLauncher()
+		return m, m.stack[0].Init(m.s)
 	case ToastMsg:
 		m.toast, m.toastErr = msg.Text, false
 		m.toastToken++
@@ -212,12 +223,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.toastToken++
 		return m, m.scheduleToastClear()
 	case interruptMsg:
-		// Route OS interrupts through the guard. A second interrupt while a
-		// dialog is up forces an immediate quit (escape hatch).
-		if m.confirm != nil {
-			return m, tea.Quit
-		}
-		return m, m.requestQuit()
+		// Route OS interrupts through the guard; see interrupt.
+		return m, m.interrupt()
 	case quitMsg:
 		m.quitting = true
 		return m, tea.Quit
@@ -230,7 +237,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch strings.ToLower(msg.String()) {
 	case "ctrl+c":
-		return m, tea.Quit // force quit from any confirmation dialog
+		return m, m.interrupt()
 	case "y", "enter":
 		if msg.String() == "enter" && m.confirm.onlyY {
 			return m, nil
@@ -245,9 +252,25 @@ func (m *model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// interrupt handles ctrl+c and SIGINT: in the quit guard it quits (the
+// escape hatch, so ctrl+c twice always quits); in any other dialog it trades
+// that dialog for the quit guard, so a dialog that would discard unsaved
+// changes can't be left by quitting without a word.
+func (m *model) interrupt() tea.Cmd {
+	if m.confirm != nil && m.confirm.quitGuard {
+		return tea.Quit
+	}
+	m.confirm = nil
+	return m.requestQuit()
+}
+
+// requestQuit quits, or opens the quit guard when there are unsaved changes.
+// The guard opens right here, not through a ConfirmMsg, so a second ctrl+c
+// that arrives at once already finds it and quits.
 func (m *model) requestQuit() tea.Cmd {
 	if m.s.Dirty() {
-		return Confirm("You have unsaved changes. Quit anyway?", tea.Quit)
+		m.confirm = &confirmState{prompt: "You have unsaved changes. Quit anyway?", onConfirm: tea.Quit, onlyY: true, quitGuard: true}
+		return nil
 	}
 	return tea.Quit
 }
@@ -359,6 +382,9 @@ type modsChangedMsg struct{ toast string }
 // resumedMsg is delivered to the now-active screen after a Pop, so a screen can
 // refresh state that may have changed while a child screen was on top.
 type resumedMsg struct{}
+
+// closeProfileMsg closes the open profile and returns to the profile list.
+type closeProfileMsg struct{}
 
 // quitMsg requests a clean shutdown.
 type quitMsg struct{}
