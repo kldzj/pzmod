@@ -4,6 +4,46 @@ All notable changes to pzmod are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.1] - 2026-11-30
+
+### Security
+
+- Error messages no longer include the Steam API key. When a Steam request
+  failed, the error quoted the request URL with the key, in terminal and
+  `--json` output. If you've shared a pzmod network error, regenerate your key
+  at https://steamcommunity.com/dev/apikey (#48).
+
+### Fixed
+
+- **Switching profile:** esc on the dashboard asks before discarding unsaved
+  changes; reopening the same profile used to drop them. ctrl+c in a dialog
+  opens the quit guard instead of quitting (#49).
+- **Changes made outside pzmod:** saving merges with the file on disk, so
+  changes the game server, an editor or another pzmod command made after pzmod
+  read it are kept. If a save would overwrite one of them, nothing is written
+  and pzmod names the keys. pzmod commands that write the same config wait for
+  each other (#50).
+- **`pzmod mods remove <workshop id>`** also removes the mods and maps only that
+  item ships, as the terminal app does (#51).
+- **Add sheet:** on an installed item it shows what's already on, and toasts say
+  what changed (#52).
+
+### Added
+
+- `pzmod mods remove --item-only` removes just the `WorkshopItems` entry.
+- **JSON:** `mods remove` gains `removedMods`, `removedItems` and `removedMaps`.
+- Go API (`pkg/`): `serverconfig.ErrChangedOnDisk`, `ChangedOnDiskError`,
+  `Config.CheckDisk`, `Config.MergeOnto`, `Config.SaveOverriding` and
+  `service.RemovalDecl`.
+
+### Changed
+
+- `pzmod mods remove <workshop id>` looks up the item's mods on the Steam
+  Workshop; without a key or a connection it writes nothing. `--item-only`
+  removes just the entry offline.
+- Go API: `Config.Save` on a loaded config returns `ErrChangedOnDisk` instead of
+  overwriting changes made on disk.
+
 ## [3.2.0] - 2026-11-29
 
 ### Fixed
@@ -129,6 +169,7 @@ byte-exact `servertest.ini` handling.
 - The `get`, `set`, `copy`, `api-key`, and `update` commands continue to work as
   before, so existing scripts keep running.
 
+[3.2.1]: https://github.com/kldzj/pzmod/releases/tag/v3.2.1
 [3.2.0]: https://github.com/kldzj/pzmod/releases/tag/v3.2.0
 [3.1.1]: https://github.com/kldzj/pzmod/releases/tag/v3.1.1
 [3.1.0]: https://github.com/kldzj/pzmod/releases/tag/v3.1.0
